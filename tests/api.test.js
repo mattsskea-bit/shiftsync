@@ -8,6 +8,10 @@ test('Express demo: tenant isolation, CSRF, imports, approvals and local notes',
  const a=await session(),b=await session();
  const req=async(cookie,path,method='GET',body,csrf=true)=>{const r=await fetch(base+'/api'+path,{method,headers:{cookie,'content-type':'application/json',...(csrf?{'X-ShiftSync':'1'}:{})},body:body===undefined?undefined:JSON.stringify(body)});return {status:r.status,data:await r.json()}};
  let {data:s}=await req(a,'/state');assert.equal(s.events.length,11);
+ assert.equal((await req(a,'/connections/source','DELETE',undefined,false)).status,403);
+ assert.equal((await req(a,'/connections/source','DELETE')).status,400);
+ assert.equal((await req(a,'/connections/source/local','DELETE',undefined,false)).status,403);
+ assert.equal((await req(a,'/connections/source/local','DELETE')).status,400);
  assert.equal((await req(a,'/events','POST',{title:'No',start:new Date().toISOString(),end:new Date().toISOString()},false)).status,403);
  const created=await req(a,'/profiles','POST',{name:'My test',source:'demo',identifiers:['AB'],color:'blue',range:30,conflictPolicy:'notify',destinationId:'',copyDetails:false});assert.equal(created.status,200);
  const pid=created.data.id;({data:s}=await req(a,'/state'));assert.equal(s.events.filter(e=>e.profileId===pid).length,3);assert.equal(s.changes.filter(c=>c.status==='pending').length,1);

@@ -59,7 +59,16 @@ The checker reports the database connection and which OAuth roles have configura
 
 ## 4. Configure Google Cloud OAuth
 
-Use Google Auth Platform in the Cloud console (https://console.cloud.google.com/auth/overview). Recommended: create separate Cloud projects for the source read-only and destination write client, and isolate login and private availability as additional projects. This avoids scope aggregation and supports the non-negotiable source-read-only rule. For this release there are four separate Web application OAuth client IDs/secret pairs. Do not reuse the same client across roles. There is no API key or service account.
+Use [Google Auth Platform](https://console.cloud.google.com/auth/overview). Each configured role requires its own dedicated Google Cloud project and Web application client. Never share projects across roles, other applications or independent ShiftSync installations. [Google revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke) can invalidate the user's grants for all clients in a project.
+
+### Mandatory operator verification
+
+1. For each configured role, open the project's dashboard and record its numeric **Project number**. Check the client in **Google Auth Platform → Clients** against the exact client ID and redirect URI in use. Review all other clients and previous uses of that project. Use a fresh project if isolation is uncertain.
+2. Compare the project numbers across roles. Only after independently verifying ownership and isolation, set the corresponding local `.env` fields `GOOGLE_LOGIN_PROJECT_NUMBER`, `GOOGLE_SOURCE_PROJECT_NUMBER`, `GOOGLE_BUSY_PROJECT_NUMBER` and `GOOGLE_DESTINATION_PROJECT_NUMBER`. Leave unused roles blank. Never infer the values from client IDs alone. Repeat verification after any client or project change.
+3. Restart the server and run `npm.cmd run check:local`. Live startup rejects duplicate or unrecognisable project prefixes and mismatched numbers. A missing number allows existing users to sign in but blocks all provider revocation and fails the local check. These consistency checks cannot inspect the Cloud Console or prove ownership.
+4. Older grants lack the encrypted client and account binding. Reconnect using the original account before attempting provider revocation. A shared account for the same role across workspaces blocks revocation. Do not manually revoke a shared project grant without coordinating with affected users.
+
+For an isolated live verification, use only dedicated test accounts and a fictional calendar. Import a fictional assignment, revoke read access in Privacy and data, and confirm the profile and assignment remain. Verify manual import is blocked and scheduled reads stop. Reconnect the same account and confirm reads resume without duplicates. Verify another test workspace retains access and the login still works. Never edit the source or test calendar writes.
 
 Create the Login role first; once the sign-in flow works, create the remaining roles one at a time.
 

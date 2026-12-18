@@ -18,12 +18,16 @@ MONGO_URI=mongodb://shiftsync_app:${app}@127.0.0.1:27017/shiftsync?authSource=sh
 TOKEN_KEY=${token}
 # Fill these Google Cloud Web client credentials locally. Do not send them in chat.
 GOOGLE_LOGIN_ID=
+GOOGLE_LOGIN_PROJECT_NUMBER=
 GOOGLE_LOGIN_SECRET=
 GOOGLE_SOURCE_ID=
+GOOGLE_SOURCE_PROJECT_NUMBER=
 GOOGLE_SOURCE_SECRET=
 GOOGLE_BUSY_ID=
+GOOGLE_BUSY_PROJECT_NUMBER=
 GOOGLE_BUSY_SECRET=
 GOOGLE_DESTINATION_ID=
+GOOGLE_DESTINATION_PROJECT_NUMBER=
 GOOGLE_DESTINATION_SECRET=
 # Optional: comma-separated verified Google email addresses for a private staging beta.
 ALLOWED_LOGIN_EMAILS=

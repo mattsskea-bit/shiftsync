@@ -14,3 +14,17 @@
 .identifier-field{display:flex;flex-direction:column;gap:8px}
 @media(max-width:680px){.sidebar{visibility:hidden}.sidebar.mobile-open{visibility:visible}}
 :root[data-theme=light]{--muted:#565d72}
+.source-options{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin-top:18px}
+.source-start{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px}
+.source-start p{flex:1 1 16rem;margin:0}
+.source-options .button,.source-start .button{white-space:normal;text-align:center;max-width:100%}
+.topbar .crumb{min-width:0}
+.topbar .crumb strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.topbar .toolbar{flex-shrink:0}
+@media(max-width:900px){
+ .topbar .header-signout{width:44px;min-height:44px;padding:0}
+ .header-signout span{display:none}
+}
+@media(max-width:500px){
+ .topbar .demo-label{display:none}
+}

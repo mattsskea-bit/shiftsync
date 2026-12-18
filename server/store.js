@@ -5,6 +5,21 @@ export async function createMongoStore(db,prefix=''){
  const states=db.collection(prefix+'workspaces'),sessions=db.collection(prefix+'sessions'),registry=db.collection(prefix+'calendarRoles');
  await sessions.createIndex({expires:1},{expireAfterSeconds:0});await sessions.createIndex({uid:1});
  return {states,sessions,registry,
+  async sharesGrant(uid,role,account){
+   return Boolean(await states.findOne({_id:{$ne:uid},'state.connections':{$elemMatch:{role,account}}},{projection:{_id:1}}));
+  },
+  async sourceRevision(uid){
+   const row=await states.findOne({_id:uid},{projection:{sourceRevision:1}});
+   return row?.sourceRevision??0;
+  },
+  async disconnectSource(uid){
+   // Invalidate pending source callbacks without touching other connections or sessions.
+   const result=await states.updateOne(
+    {_id:uid,'state.connections.role':'source'},
+    {$pull:{'state.connections':{role:'source'}},$inc:{sourceRevision:1}}
+   );
+   return result.modifiedCount===1;
+  },
   async getState(uid){return (await states.findOne({_id:uid}))?.state},
   async setState(uid,state){await states.updateOne({_id:uid},{$set:{state}},{upsert:true})},
   async getSession(key){return sessions.findOne({_id:key,expires:{$gt:new Date()}})},

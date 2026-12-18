@@ -29,8 +29,11 @@ app.get('/auth/:role',async(req,res)=>{
  const role=req.params.role;if(demo)return res.redirect('/');if(!google.roleScopes(role)||role!=='login'&&!req.session.uid)return res.sendStatus(403);
  if(!roles[role])return res.redirect('/?auth=not-configured');
  const client=google.oauth(role,origin),pkce=await client.generateCodeVerifierAsync(),state=randomBytes(32).toString('base64url'),nonce=randomBytes(32).toString('base64url');
- req.session.oauth={role,state,nonce,verifier:pkce.codeVerifier,expires:Date.now()+600000,uid:req.session.uid||null};await setSession(req.sessionKey,req.session);
- res.redirect(client.generateAuthUrl({access_type:role==='login'?'online':'offline',prompt:role==='login'?'select_account':'consent select_account',scope:google.roleScopes(role),state,nonce,code_challenge:pkce.codeChallenge,code_challenge_method:'S256',include_granted_scopes:false}));
+ req.session.oauth={role,state,nonce,verifier:pkce.codeVerifier,expires:Date.now()+600000,uid:req.session.uid||null};
+ if(role==='source')req.session.oauth.sourceRevision=await store.sourceRevision(req.session.uid);
+ await setSession(req.sessionKey,req.session);
+ const hint=role==='source'&&req.query.account==='current'?(await getState(req.session.uid))?.email:null;
+ res.redirect(client.generateAuthUrl({access_type:role==='login'?'online':'offline',prompt:role==='login'?'select_account':hint?'consent':'consent select_account',...(hint?{login_hint:hint}:{}),scope:google.roleScopes(role),state,nonce,code_challenge:pkce.codeChallenge,code_challenge_method:'S256',include_granted_scopes:false}));
 });
 app.get('/auth/:role/callback',async(req,res)=>{
  if(demo)return res.sendStatus(403);const role=req.params.role;if(!roles[role]||!google.roleScopes(role))return res.sendStatus(403);
@@ -44,16 +47,24 @@ app.get('/auth/:role/callback',async(req,res)=>{
   const identity=ticket.getPayload(),sub=identity?.sub;if(!sub||identity.nonce!==o.nonce)throw Error('Identity validation failed');
   if(role==='login'){
    if(!loginAllowed(identity))return res.redirect('/?auth=not-invited');
-   const uid='google:'+sub;await exclusive(async()=>{const existing=await getState(uid)||empty();existing.email=identity.email;await setState(uid,existing)});
+   const uid='google:'+sub;
+   const signup=await exclusive(async()=>{
+    const existing=await getState(uid),workspace=existing||empty();
+    workspace.email=identity.email;
+    await setState(uid,workspace);
+    return !existing;
+   });
    await deleteSession(req.sessionKey);const token=randomBytes(32).toString('base64url');await setSession(hash(token),{uid,expires:new Date(Date.now()+86400000)});
-   res.cookie('ss_session',token,{httpOnly:true,sameSite:'lax',secure:origin.startsWith('https:'),maxAge:86400000,path:'/'});return res.redirect('/?auth=login-connected');
+   res.cookie('ss_session',token,{httpOnly:true,sameSite:'lax',secure:origin.startsWith('https:'),maxAge:86400000,path:'/'});
+   return res.redirect(signup?'/?auth=signup-connected':'/?auth=login-connected');
   }
   if(!tokens.refresh_token||!req.session.uid)throw Error('Refresh grant missing');
   await exclusive(async()=>{const s=await getState(req.session.uid);if(!s)throw Error('Workspace unavailable');
+   if(role==='source'&&o.sourceRevision!==await store.sourceRevision(req.session.uid))throw Error('Calendar connection changed');
    const previous=s.connections.find(c=>c.role===role);
    if(role==='destination'&&s.destinations.length&&previous?.account!==sub)throw Error('Reconnect the existing destination Google account');
    s.connections=s.connections.filter(c=>c.role!==role);
-   s.connections.push({role,account:sub,secret:google.seal({refresh_token:tokens.refresh_token},req.session.uid+':'+role),connectedAt:new Date().toISOString()});
+   s.connections.push({role,account:sub,secret:google.sealGrant(req.session.uid,role,sub,tokens.refresh_token),connectedAt:new Date().toISOString()});
    if(role==='busy'){s.busyUpdated=0;s.events=s.events.filter(e=>e.kind!=='busy');try{await refreshBusy(s,req.session.uid)}catch{}}
    await setState(req.session.uid,s)
   });
@@ -62,18 +73,50 @@ app.get('/auth/:role/callback',async(req,res)=>{
 });
 app.post('/api/logout',async(req,res)=>{await deleteSession(req.sessionKey);res.clearCookie('ss_session',{path:'/'});res.json({ok:true})});
 const profiles=z.object({name:z.string().trim().min(1).max(80),source:z.string().trim().min(1).max(512),identifiers:z.array(z.string().trim().min(1).max(60)).min(1).max(10),color:z.enum(['violet','teal','amber','blue','pink']),range:z.number().int().min(14).max(90),conflictPolicy:z.enum(['notify','hold']),destinationId:z.string().max(512).default(''),copyDetails:z.boolean().default(false),searchDescription:z.boolean().default(false)});
+app.delete('/api/connections/source/local',requireUser,async(req,res)=>exclusive(async()=>{
+ if(demo)return res.status(400).json({error:'Calendar access is unavailable in demo mode.'});
+ if(!await store.disconnectSource(req.session.uid))return res.status(409).json({error:'This workspace is already disconnected.'});
+ res.json({disconnected:true,revoked:false});
+}));
+app.delete('/api/connections/source',requireUser,mutate(async(s,req)=>{
+ if(demo)throw Error('Calendar access is unavailable in demo mode.');
+ await google.revokeSource(s,req.session.uid,store);
+}));
 app.get('/api/calendars',requireUser,async(req,res)=>{if(demo)return res.json([]);const s=await getState(req.session.uid);res.json(await google.listCalendars(google.clientFor(s,'source',req.session.uid,origin)))});
 const calendarRegistryKey=calendar=>createHmac('sha256',Buffer.from(process.env.TOKEN_KEY||'','base64')).update('calendar-role:'+calendar.toLowerCase()).digest('hex');
 async function registerRole(calendar,role){if(!db)return;const key=calendarRegistryKey(calendar);try{await registry.insertOne({_id:key,role})}catch(e){if(e.code!==11000)throw e;const existing=await registry.findOne({_id:key});if(existing.role!==role)throw Error('Calendar already registered with a conflicting role')}}
 app.post('/api/destinations',requireUser,mutate(async(s,req)=>{if(demo)throw Error('Demo cannot create real calendars');const destination=await google.createDestination(google.clientFor(s,'destination',req.session.uid,origin));await registerRole(destination.id,'destination');s.destinations.push({id:destination.id,name:destination.summary,appCreated:true});return {id:destination.id}}));
 async function refreshBusy(s,uid){if(demo||!s.connections.some(c=>c.role==='busy'))return;if(Date.now()-(s.busyUpdated||0)<3600000)return;const blocks=await google.readBusy(google.clientFor(s,'busy',uid,origin));s.events=s.events.filter(e=>e.kind!=='busy').concat(blocks);s.busyUpdated=Date.now()}
-async function sync(s,p,uid,simulate=false){if(!demo)try{await refreshBusy(s,uid)}catch{};const raw=demo?demoRaw(p,simulate||p.sourceId==='demo-work'?1:0):await google.readSource(google.clientFor(s,'source',uid,origin),p,s.events.filter(e=>e.profileId===p.id));const run=scan(s,p,raw,{demo});return run}
+async function sync(s,p,uid,simulate=false,unavailable=new Set()){
+ if(!demo)try{await refreshBusy(s,uid)}catch{}
+ const raw=demo?demoRaw(p,simulate||p.sourceId==='demo-work'?1:0)
+  :await google.readSource(google.clientFor(s,'source',uid,origin),p,s.events.filter(e=>e.profileId===p.id),unavailable);
+ const run=scan(s,p,raw,{demo});
+ if(unavailable.size){
+  run.status='partial';
+  run.warning='Some assignments could not be checked and were kept unchanged. Try syncing again later.';
+ }
+ return run;
+}
 async function flushExports(s,uid){if(demo)return;for(const e of s.events.filter(e=>['waiting','remove'].includes(e.exportStatus))){const p=s.profiles.find(p=>p.id===e.profileId);if(!p?.destinationId)continue;if(!e.removed&&p.conflictPolicy==='hold'&&conflictList(s.events.filter(e=>!e.removed)).some(c=>c.a.id===e.id||c.b.id===e.id))continue;try{const role=await registry.findOne({_id:calendarRegistryKey(p.destinationId)});if(role?.role!=='destination')throw Error('Destination registry check failed');await google.exportEvent(google.clientFor(s,'destination',uid,origin),s,e,p.destinationId,[]);e.exportStatus='exported'}catch{e.exportStatus=e.removed?'remove':'waiting'}}}
 app.post('/api/profiles',requireUser,mutate(async(s,req)=>{const input=profiles.parse(req.body),sourceId=demo?'demo-'+id():google.calendarId(input.source);if(s.destinations.some(d=>d.id===sourceId))throw Error('A destination cannot be a source');if(input.destinationId)google.assertWrite(s,input.destinationId,[sourceId]);if(!demo){const c=google.clientFor(s,'source',req.session.uid,origin);await google.readSource(c,{sourceId,range:input.range});await registerRole(sourceId,'source')}
  const {source,...fields}=input,p={...fields,id:id(),sourceId,enabled:true};s.profiles.push(p);s.identifiers=[...new Set([...input.identifiers,...s.identifiers])].slice(0,30);await sync(s,p,req.session.uid);await setState(req.session.uid,s);await flushExports(s,req.session.uid);if(!demo)await deliver(s,origin);return {id:p.id}}));
 app.post('/api/profiles/:id/sync',requireUser,mutate(async(s,req)=>{const p=s.profiles.find(p=>p.id===req.params.id);if(!p)throw Error('Profile not found');const run=await sync(s,p,req.session.uid,Boolean(req.body.simulate));await setState(req.session.uid,s);await flushExports(s,req.session.uid);if(!demo)await deliver(s,origin);return run}));
 app.patch('/api/profiles/:id',requireUser,mutate((s,req)=>{const p=s.profiles.find(p=>p.id===req.params.id);if(!p)throw Error('Profile not found');const fields=z.object({enabled:z.boolean().optional(),name:z.string().trim().min(1).max(80).optional(),identifiers:z.array(z.string().trim().min(1).max(60)).min(1).max(10).optional(),conflictPolicy:z.enum(['notify','hold']).optional()}).strict().parse(req.body);Object.assign(p,fields);if(fields.identifiers)s.identifiers=[...new Set([...fields.identifiers,...s.identifiers])].slice(0,30)}));
-app.post('/api/changes/:id',requireUser,mutate(async(s,req)=>{const approve=z.boolean().parse(req.body.approve),c=s.changes.find(c=>c.id===req.params.id&&c.status==='pending');if(!c)throw Error('No pending change');if(!demo){const p=s.profiles.find(p=>p.id===c.profileId);await sync(s,p,req.session.uid);if(c.status!=='pending'){await setState(req.session.uid,s);throw Error('Source changed again; refresh the inbox')}}decide(s,c.id,approve);await setState(req.session.uid,s);await flushExports(s,req.session.uid);if(!demo)await deliver(s,origin)}));
+app.post('/api/changes/:id',requireUser,mutate(async(s,req)=>{
+ const approve=z.boolean().parse(req.body.approve),c=s.changes.find(c=>c.id===req.params.id&&c.status==='pending');
+ if(!c)throw Error('No pending change');
+ if(!demo){
+  const p=s.profiles.find(p=>p.id===c.profileId),unavailable=new Set();
+  await sync(s,p,req.session.uid,false,unavailable);
+  if(approve&&unavailable.has(c.eventId)){
+   await setState(req.session.uid,s);
+   throw Error('This assignment could not be verified. It remains unchanged and pending review. Try again later.');
+  }
+  if(c.status!=='pending'){await setState(req.session.uid,s);throw Error('Source changed again; refresh the inbox')}
+ }
+ decide(s,c.id,approve);await setState(req.session.uid,s);await flushExports(s,req.session.uid);if(!demo)await deliver(s,origin)
+}));
 app.post('/api/events',requireUser,mutate((s,req)=>{const e=z.object({title:z.string().trim().min(1).max(100),start:z.string().datetime({offset:true}),end:z.string().datetime({offset:true})}).parse(req.body);if(Date.parse(e.end)<=Date.parse(e.start))throw Error('End must be after start');s.events.push({...e,id:id(),kind:'manual',profileId:'manual',notes:'',label:'',exportStatus:'local'})}));
 app.patch('/api/events/:id',requireUser,mutate((s,req)=>{const e=s.events.find(e=>e.id===req.params.id&&!e.removed);if(!e)throw Error('Event not found');Object.assign(e,z.object({notes:z.string().max(2000),label:z.string().max(40)}).strict().parse(req.body))}));
 app.delete('/api/events/:id',requireUser,mutate((s,req)=>{const e=s.events.find(e=>e.id===req.params.id&&e.kind==='manual');if(!e)throw Error('Only manual events can be deleted');s.events=s.events.filter(x=>x.id!==e.id)}));
@@ -82,9 +125,25 @@ app.post('/api/push-subscription',requireUser,mutate((s,req)=>{if(demo||!capabil
 app.post('/api/notifications/read',requireUser,mutate(s=>{s.notifications.forEach(n=>n.read=true)}));
 app.delete('/api/identifiers/:name',requireUser,mutate((s,req)=>{s.identifiers=s.identifiers.filter(x=>x!==req.params.name)}));
 app.get('/api/export',requireUser,async(req,res)=>{const s=await getState(req.session.uid);res.attachment('shiftsync-data.json').json({...safe(s),email:s.email||undefined})});
-app.delete('/api/account',requireUser,async(req,res)=>exclusive(async()=>{if(db){const s=await getState(req.session.uid);for(const c of s?.connections||[]){try{const client=google.clientFor(s,c.role,req.session.uid,origin);await client.revokeToken(client.credentials.refresh_token)}catch{}}await states.deleteOne({_id:req.session.uid});}else mem.delete(req.session.uid);if(db)await sessions.deleteMany({uid:req.session.uid});else for(const [k,v] of sessionMem)if(v.uid===req.session.uid)sessionMem.delete(k);res.clearCookie('ss_session',{path:'/'});res.json({ok:true})}));
+app.delete('/api/account',requireUser,async(req,res)=>exclusive(async()=>{
+ const uid=req.session.uid;
+ let revocationIncomplete=false;
+ if(db){
+  const s=await getState(uid);
+  for(const c of s?.connections||[]){
+   try{await google.revokeGrant(c,uid,store)}catch{revocationIncomplete=true}
+  }
+  await states.deleteOne({_id:uid});
+  await sessions.deleteMany({uid});
+ }else{
+  mem.delete(uid);
+  for(const [k,v] of sessionMem)if(v.uid===uid)sessionMem.delete(k);
+ }
+ res.clearCookie('ss_session',{path:'/'});
+ res.json({ok:true,revocationIncomplete});
+}));
 app.use(express.static(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../dist')));app.get('/',(req,res)=>res.status(503).send('Run npm run build or npm run dev.'));
 app.use((err,req,res,next)=>{if(res.headersSent)return next(err);const message=err instanceof z.ZodError?'Please check the provided values.':err.response?'Google request failed. Check permissions and reconnect.':err.name?.startsWith('Mongo')?'Database request failed. Try again later.':err.message||'Request failed';res.status(400).json({error:message.slice(0,220)})});
-if(!demo)setInterval(()=>exclusive(async()=>{for await(const w of states.find({})){const s=w.state;try{await refreshBusy(s,w._id)}catch{};for(const p of s.profiles.filter(p=>p.enabled)){if(Date.now()-Date.parse(p.lastSync||0)<3600000)continue;try{await sync(s,p,w._id)}catch{s.runs.unshift({id:id(),profileId:p.id,at:new Date().toISOString(),status:'error',added:0,changes:0,scanned:0});s.runs=s.runs.filter(r=>Date.parse(r.at)>Date.now()-30*86400000).slice(0,200)}}await setState(w._id,s);await flushExports(s,w._id);if(!demo)await deliver(s,origin);await setState(w._id,s)}}).catch(()=>{}),60000).unref();
+if(!demo)setInterval(()=>exclusive(async()=>{for await(const w of states.find({})){const s=w.state;try{await refreshBusy(s,w._id)}catch{};if(s.connections.some(c=>c.role==='source'))for(const p of s.profiles.filter(p=>p.enabled)){if(Date.now()-Date.parse(p.lastSync||0)<3600000)continue;try{await sync(s,p,w._id)}catch{s.runs.unshift({id:id(),profileId:p.id,at:new Date().toISOString(),status:'error',added:0,changes:0,scanned:0});s.runs=s.runs.filter(r=>Date.parse(r.at)>Date.now()-30*86400000).slice(0,200)}}await setState(w._id,s);await flushExports(s,w._id);if(!demo)await deliver(s,origin);await setState(w._id,s)}}).catch(()=>{}),60000).unref();
 const server=app.listen(port,'127.0.0.1',()=>console.log('ShiftSync '+(demo?'demo':'live · MongoDB connected')+' on port '+port));
 for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>server.close(async()=>{await mongo?.close().catch(()=>{});process.exit(0)}));

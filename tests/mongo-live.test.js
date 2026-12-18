@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
 import {connectMongo,createMongoStore} from '../server/store.js';
+import {clientFor} from '../server/google.js';
 const uri=process.env.MONGO_URI;
 test('MongoDB persistence, session TTL, tenant separation and atomic OAuth consumption (opt-in local integration)',{skip:process.env.RUN_MONGO_TESTS!=='true'},async t=>{
  assert.ok(uri,'MONGO_URI is required');
@@ -18,6 +19,31 @@ test('MongoDB persistence, session TTL, tenant separation and atomic OAuth consu
   assert.equal(await store.consumeOAuth('session-key','source','wrong'),null);
   const two=await Promise.all([store.consumeOAuth('session-key','source','test-state'),store.consumeOAuth('session-key','source','test-state')]);
   assert.equal(two.filter(Boolean).length,1);
+  const shared={role:'source',account:'fictional-editor'};
+  await store.setState('user-a',{connections:[shared]});
+  await store.setState('user-b',{connections:[{...shared,role:'busy'}]});
+  assert.equal(await store.sharesGrant('user-a','source',shared.account),false);
+  await store.setState('user-b',{connections:[shared]});
+  assert.equal(await store.sharesGrant('user-a','source',shared.account),true);
+  const retained={
+   connections:[{role:'busy',secret:'fictional-busy'},{role:'destination',secret:'fictional-destination'}],
+   profiles:[{id:'profile',sourceId:'fictional',enabled:true}],
+   events:[{id:'assignment',profileId:'profile',kind:'imported'}]
+  };
+  const second={connections:[{...shared,secret:'fictional-b'}],profiles:[{id:'other'}]};
+  await store.setState('user-a',{...retained,connections:[...retained.connections,{...shared,secret:'fictional-a'}]});
+  await store.setState('user-b',second);
+  const pending=await store.sourceRevision('user-a');
+  assert.equal(await store.disconnectSource('user-a'),true);
+  assert.equal(await store.disconnectSource('user-a'),false);
+  const disconnected=await store.getState('user-a');
+  assert.deepEqual(disconnected,retained);
+  assert.throws(()=>clientFor(disconnected,'source','user-a','http://localhost:3000'),/Reconnect/);
+  assert.notEqual(await store.sourceRevision('user-a'),pending);
+  assert.deepEqual(await store.getState('user-b'),second);
+  assert.equal(await store.sourceRevision('user-b'),0);
+  assert.equal(await store.sharesGrant('user-b','source',shared.account),false);
+  assert.equal((await store.getSession('session-key')).uid,'user-a');
   await store.setSession('expired',{uid:'user-a',expires:new Date(Date.now()-1000)});assert.equal(await store.getSession('expired'),null);
  }finally{
   await Promise.allSettled([store.states.drop(),store.sessions.drop(),store.registry.drop()]);await conn.close();

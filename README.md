@@ -43,6 +43,10 @@ npm start
 
 Open http://localhost:3000. Source read access and destination write access are deliberately separate. Never share credentials, change the TOKEN_KEY casually or use arbitrary writable calendars as destinations. No actual Google or MongoDB Docker instance was available in the development sandbox, so the real integration is still awaiting the above local tests. The Docker volume is named and separate from any prior unauthenticated development database. The README and security docs describe remaining release blockers.
 
+After your first Google sign-in, connect read-only calendar access or skip for now. Choose an accessible calendar when creating your first sync profile. If you skipped or access expires, use **Reconnect Google Calendar** on the master calendar or when creating a profile. To stop reading assignments, open **Settings → Privacy and data → Revoke Google Calendar access**. ShiftSync keeps your profiles and imported assignments.
+
+In **Settings → Privacy and data**, choose **Disconnect from this workspace** to remove only this workspace’s saved calendar read access. Imports stop until you reconnect. Google permissions, other workspaces, profiles and imported assignments stay unchanged. **Revoke Google Calendar access** requests removal at Google and is blocked when another workspace shares the grant.
+
 ## Notifications
 
 In-app notifications are available in demo and live mode. Optional provider integration: configure SMTP_URL (trusted SMTP service) and MAIL_FROM. Configure VAPID keys (`npx web-push generate-vapid-keys`) and VAPID_SUBJECT for browser push. Enable in Settings. Generic external notifications omit event details. HTTPS is required in deployment and push support depends on browser/device capabilities. Real provider delivery, expiry/retry and consent need testing before release.
