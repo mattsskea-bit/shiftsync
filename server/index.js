@@ -5,7 +5,16 @@ import { randomBytes, createHash, createHmac } from 'node:crypto';
 import { z } from 'zod';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { seed, empty, scan, decide, demoRaw, id, conflictList } from '../shared/engine.js';
+import {
+  seed,
+  empty,
+  scan,
+  decide,
+  demoRaw,
+  id,
+  conflictList,
+  deleteProfile,
+} from '../shared/engine.js';
 import * as google from './google.js';
 import { capabilities, deliver, validSubscription } from './notifications.js';
 import { validateConfig, loginAllowed } from './config.js';
@@ -396,6 +405,25 @@ app.post(
     await flushExports(s, req.session.uid);
     if (!demo) await deliver(s, origin);
     return run;
+  }),
+);
+// Use the same exclusive workspace queue as manual and scheduled sync. A queued
+// sync must resolve its profile again after deletion. No provider calls here.
+app.delete(
+  '/api/profiles/:id',
+  requireUser,
+  mutate((s, req) => {
+    const profileId = z.string().min(1).max(128).parse(req.params.id);
+    const confirmation = z
+      .object({
+        count: z.number().int().nonnegative(),
+        shared: z.number().int().nonnegative(),
+        exported: z.boolean(),
+      })
+      .strict()
+      .parse(req.body);
+    deleteProfile(s, profileId, confirmation);
+    return { workspace: safe(s) };
   }),
 );
 app.patch(

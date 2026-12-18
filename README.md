@@ -47,6 +47,8 @@ After your first Google sign-in, connect read-only calendar access or skip for n
 
 In **Settings → Privacy and data**, choose **Disconnect from this workspace** to remove only this workspace’s saved calendar read access. Imports stop until you reconnect. Google permissions, other workspaces, profiles and imported assignments stay unchanged. **Revoke Google Calendar access** requests removal at Google and is blocked when another workspace shares the grant.
 
+To delete one sync profile, open it from the sidebar and choose **Delete profile**. Review the assignment count before confirming. ShiftSync keeps assignments shared with other profiles, personal events and private Busy blocks. Deletion affects only the local workspace. The original calendar and any previously exported Google Calendar copies remain unchanged.
+
 ## Notifications
 
 In-app notifications are available in demo and live mode. Optional provider integration: configure SMTP_URL (trusted SMTP service) and MAIL_FROM. Configure VAPID keys (`npx web-push generate-vapid-keys`) and VAPID_SUBJECT for browser push. Enable in Settings. Generic external notifications omit event details. HTTPS is required in deployment and push support depends on browser/device capabilities. Real provider delivery, expiry/retry and consent need testing before release.

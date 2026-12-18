@@ -44,7 +44,13 @@ import {
   PanelLeftClose,
 } from 'lucide-react';
 import { api, offline } from './api.js';
-import { monday, plusDays, dayISO, conflictList } from '../shared/engine.js';
+import {
+  monday,
+  plusDays,
+  dayISO,
+  conflictList,
+  profileDeletionSummary,
+} from '../shared/engine.js';
 import './style.css';
 const colors = {
   violet: '#a78bfa',
@@ -75,7 +81,7 @@ function IconButton({ icon: Icon, label, onClick, className, ...rest }) {
     </button>
   );
 }
-function Dialog({ title, subtitle, onClose, children, wide = false }) {
+function Dialog({ title, subtitle, onClose, children, wide = false, describedBy }) {
   const ref = useRef();
   useEffect(() => {
     const d = ref.current,
@@ -89,6 +95,7 @@ function Dialog({ title, subtitle, onClose, children, wide = false }) {
   return (
     <dialog
       aria-label={title}
+      aria-describedby={describedBy}
       ref={ref}
       className={cls('dialog', wide && 'wide')}
       onCancel={(e) => {
@@ -103,7 +110,7 @@ function Dialog({ title, subtitle, onClose, children, wide = false }) {
         <div className="dialog-title">
           <div>
             <h2>{title}</h2>
-            <p>{subtitle}</p>
+            <p id={describedBy}>{subtitle}</p>
           </div>
           <IconButton icon={X} label="Close dialog" onClick={onClose} />
         </div>
@@ -113,6 +120,8 @@ function Dialog({ title, subtitle, onClose, children, wide = false }) {
   );
 }
 function App() {
+  const calendarHeading = useRef(null);
+  const workspaceRevision = useRef(0);
   const [data, setData] = useState(null),
     [me, setMe] = useState(null),
     [error, setError] = useState(''),
@@ -166,13 +175,14 @@ function App() {
       u.searchParams.delete('auth');
       history.replaceState(null, '', u.pathname + u.search + u.hash);
     }
-    const t = setInterval(
-      () =>
-        api('/state')
-          .then(setData)
-          .catch(() => {}),
-      60000,
-    );
+    const t = setInterval(() => {
+      const revision = workspaceRevision.current;
+      api('/state')
+        .then((state) => {
+          if (workspaceRevision.current === revision) setData(state);
+        })
+        .catch(() => {});
+    }, 60000);
     return () => clearInterval(t);
   }, []);
   useEffect(() => {
@@ -283,6 +293,38 @@ function App() {
     setActive(a);
     setMobile(false);
   };
+  async function confirmProfileDeletion() {
+    setBusy(true);
+    try {
+      const result = await api(
+        '/profiles/' + encodeURIComponent(modal.profile.id),
+        'DELETE',
+        modal.summary,
+      );
+      if (
+        !result?.workspace ||
+        result.workspace.profiles.some((item) => item.id === modal.profile.id)
+      )
+        throw Error('Deletion could not be confirmed. Refresh the calendar.');
+      workspaceRevision.current++;
+      setData(result.workspace);
+      navigate('calendar');
+      setModal(null);
+      setToast(
+        modal.summary.exported
+          ? 'Profile deleted. Google Calendar copies were not removed.'
+          : 'Sync profile deleted',
+      );
+      requestAnimationFrame(() => calendarHeading.current?.focus());
+    } catch (e) {
+      setModal({
+        ...modal,
+        failure: e.message || 'Could not delete the profile. Please try again.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
   const preference = (key, value) =>
     exec('/preferences', 'PATCH', { [key]: value }, 'Preference saved');
   async function syncAll() {
@@ -536,7 +578,9 @@ function App() {
                   <div className="eyebrow">
                     <span className="live-dot" /> {p ? 'SYNC PROFILE' : 'YOUR WORKSPACE'}
                   </div>
-                  <h1>{p?.name || 'Master calendar'}</h1>
+                  <h1 ref={calendarHeading} tabIndex={-1}>
+                    {p?.name || 'Master calendar'}
+                  </h1>
                   <p>
                     {p
                       ? 'Matching ' + p.identifiers.join(', ') + ' · Your source remains untouched.'
@@ -556,6 +600,22 @@ function App() {
                       onClick={() => setModal({ type: 'edit', profile: p })}
                     >
                       <Settings size={16} /> Edit profile
+                    </button>
+                  )}
+                  {p && (
+                    <button
+                      className="button danger"
+                      disabled={busy}
+                      onClick={() => {
+                        setToast('');
+                        setModal({
+                          type: 'delete-profile',
+                          profile: p,
+                          summary: profileDeletionSummary(data, p.id),
+                        });
+                      }}
+                    >
+                      <Trash2 size={16} aria-hidden="true" /> Delete profile
                     </button>
                   )}
                   <button
@@ -1225,6 +1285,44 @@ function App() {
         />
       )}
       {modal?.type === 'event' && <EventModal onClose={() => setModal(null)} action={action} />}
+      {modal?.type === 'delete-profile' && (
+        <Dialog
+          title="Delete sync profile?"
+          describedBy="profile-deletion-summary"
+          subtitle={
+            <>
+              Deleting <strong className="profile-delete-name">{modal.profile.name}</strong> will
+              remove {modal.summary.count} imported{' '}
+              {modal.summary.count === 1 ? 'assignment' : 'assignments'} from ShiftSync and clear
+              this profile’s pending changes.
+              {modal.summary.shared > 0 && ` Shared assignments kept: ${modal.summary.shared}.`} The
+              original Google calendar will stay unchanged.
+              {modal.summary.exported && (
+                <strong className="profile-export-warning">
+                  Any copies already exported to Google Calendar will remain there.
+                </strong>
+              )}
+            </>
+          }
+          onClose={() => {
+            if (!busy) setModal(null);
+          }}
+        >
+          {modal.failure && (
+            <p role="alert" className="error">
+              {modal.failure}
+            </p>
+          )}
+          <div className="dialog-actions profile-delete-actions">
+            <button className="button secondary" disabled={busy} onClick={() => setModal(null)}>
+              Cancel
+            </button>
+            <button className="button danger" disabled={busy} onClick={confirmProfileDeletion}>
+              {busy ? 'Deleting…' : 'Delete profile'}
+            </button>
+          </div>
+        </Dialog>
+      )}
       {modal?.type === 'edit' && (
         <EditModal
           profile={modal.profile}

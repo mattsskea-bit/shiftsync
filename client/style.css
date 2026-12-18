@@ -454,6 +454,22 @@ main {
   gap: 9px;
   align-items: center;
 }
+.hero-actions,
+.profile-delete-actions {
+  flex-wrap: wrap;
+}
+.profile-delete-name {
+  overflow-wrap: anywhere;
+}
+.profile-export-warning {
+  display: block;
+  margin-top: 10px;
+  color: var(--text);
+}
+.hero h1:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
 .button {
   display: inline-flex;
   align-items: center;

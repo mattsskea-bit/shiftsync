@@ -99,4 +99,30 @@ test('Express demo: tenant isolation, CSRF, imports, approvals and local notes',
   );
   assert.equal((await req(a, '/events/' + event.id, 'DELETE')).status, 400);
   assert.equal((await req(b, '/state')).data.profiles.length, 3);
+  const path = '/profiles/' + pid;
+  const confirmation = { count: 3, shared: 0, exported: false };
+  const second = (await req(b, '/state')).data;
+  assert.equal((await req(b, path, 'DELETE', confirmation)).status, 400);
+  assert.equal((await req(a, path, 'DELETE', confirmation, false)).status, 403);
+  assert.equal(
+    (await req(a, path, 'DELETE', { ...confirmation, workspaceId: 'other' })).status,
+    400,
+  );
+  assert.equal((await req(a, path, 'DELETE', { ...confirmation, count: 0 })).status, 400);
+  const pendingSync = req(a, path + '/sync', 'POST', {});
+  const deleted = await req(a, path, 'DELETE', confirmation);
+  await pendingSync;
+  assert.equal(deleted.status, 200);
+  assert.equal((await req(a, path + '/sync', 'POST', {})).status, 400);
+  const saved = (await req(a, '/state')).data;
+  assert.deepEqual(saved, deleted.data.workspace);
+  assert.equal(
+    saved.profiles.some((p) => p.id === pid),
+    false,
+  );
+  assert.equal(
+    saved.events.some((e) => e.profileId === pid),
+    false,
+  );
+  assert.deepEqual((await req(b, '/state')).data, second);
 });

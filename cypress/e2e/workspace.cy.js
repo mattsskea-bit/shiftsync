@@ -163,6 +163,48 @@ describe('ShiftSync workspace', () => {
     cy.visit('/');
     cy.contains('h1', 'Master calendar').should('be.visible');
   });
+  it('cancels without changes and deletes only the selected profile across reloads', () => {
+    cy.request('/api/state').its('body').as('beforeDelete');
+    cy.contains('button.profile', 'Work schedule').click();
+    cy.contains('button', 'Delete profile').focus().click();
+    cy.get('dialog').should('contain', 'Work schedule').and('contain', '5 imported assignments');
+    cy.contains('dialog button', 'Cancel').click();
+    cy.focused().should('contain', 'Delete profile');
+    cy.get('@beforeDelete').then((before) =>
+      cy.request('/api/state').its('body').should('deep.equal', before),
+    );
+    cy.contains('button', 'Delete profile').click();
+    cy.contains('dialog button', 'Delete profile').click();
+    cy.focused().should('have.text', 'Master calendar');
+    cy.contains('button.profile', 'Work schedule').should('not.exist');
+    cy.reload();
+    cy.contains('button.profile', 'Project assignments').should('exist');
+    cy.contains('button.profile', 'Work schedule').should('not.exist');
+    cy.request('/api/state').then(({ body }) => {
+      expect(body.events).to.have.length(6);
+      expect(body.changes).to.have.length(0);
+    });
+  });
+  it('keeps the profile visible on failure and warns about exported copies on mobile', () => {
+    cy.request('/api/state').then(({ body }) => {
+      body.events[0].destinationEventId = 'fictional-copy';
+      cy.intercept('GET', '/api/state', { body });
+    });
+    cy.intercept('DELETE', '/api/profiles/p1', {
+      statusCode: 409,
+      body: { error: 'Please retry' },
+    });
+    cy.reload();
+    cy.contains('button.profile', 'Work schedule').click();
+    cy.viewport(320, 740);
+    cy.contains('button', 'Delete profile').click();
+    cy.contains('dialog', 'will remain there').should('be.visible');
+    cy.get('dialog').then((d) => expect(d[0].scrollWidth).to.be.lte(d[0].clientWidth));
+    cy.contains('dialog button', 'Delete profile').click();
+    cy.contains('dialog [role=alert]', 'Please retry').should('be.visible');
+    cy.contains('Sync profile deleted').should('not.exist');
+    cy.contains('h1', 'Work schedule').should('exist');
+  });
   it('imports new assignments, then reviews only changed copies', () => {
     cy.contains('button', 'New sync').click();
     cy.get('dialog').within(() => {

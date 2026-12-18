@@ -10,6 +10,8 @@ import {
   decide,
   seed,
   demoRaw,
+  deleteProfile,
+  profileDeletionSummary,
 } from '../shared/engine.js';
 import { assertWrite, calendarId, roleScopes, seal, unseal } from '../server/google.js';
 const profile = {
@@ -28,6 +30,46 @@ const original = {
   end: '2027-01-03T10:00:00Z',
   details: 'sensitive description',
 };
+test('deletion transfers canonical assignments, preserves notes and never duplicates shared matches', () => {
+  const state = empty(),
+    other = { ...profile, id: 'other', identifiers: ['Team'] };
+  state.profiles = [profile, other];
+  const shared = { ...original, title: 'Luna Team' },
+    exclusive = { ...original, sourceEventId: 'r2' };
+  scan(state, profile, [shared, exclusive]);
+  scan(state, other, [shared, exclusive]);
+  const stored = state.events[0];
+  stored.notes = 'Keep me';
+  stored.destinationEventId = 'fictional-copy';
+  scan(state, profile, [{ ...exclusive, cancelled: true }]);
+  const summary = profileDeletionSummary(state, profile.id);
+  assert.deepEqual(summary, { count: 1, shared: 1, exported: true });
+  const before = structuredClone(state);
+  assert.throws(() => deleteProfile(state, profile.id, { ...summary, exported: false }), /changed/);
+  assert.deepEqual(state, before);
+  deleteProfile(state, profile.id, summary);
+  assert.equal(state.events.length, 1);
+  assert.equal(state.events[0].profileId, other.id);
+  assert.equal(state.events[0].notes, 'Keep me');
+  assert.equal(state.changes.length, 0);
+  assert.equal(scan(state, other, [shared]).added, 0);
+  assert.equal(state.events.length, 1);
+});
+test('older duplicates are preserved only for matching profiles on the same calendar', () => {
+  const state = seed();
+  state.profiles.push({ ...state.profiles[0], id: 'legacy', enabled: false });
+  const summary = profileDeletionSummary(state, 'p1');
+  assert.deepEqual(summary, { count: 0, shared: 5, exported: false });
+  deleteProfile(state, 'p1', summary);
+  assert.equal(state.events.filter((e) => e.profileId === 'legacy').length, 5);
+  const last = profileDeletionSummary(state, 'legacy');
+  assert.equal(last.count, 5);
+  deleteProfile(state, 'legacy', last);
+  assert.deepEqual(
+    state.events,
+    seed().events.filter((e) => e.profileId !== 'p1'),
+  );
+});
 test('whole token matching tolerates punctuation and case but rejects substrings', () => {
   assert.equal(matching('Reception (LUNA)', ['Luna']), true);
   assert.equal(matching('Lunar meeting', ['Luna']), false);

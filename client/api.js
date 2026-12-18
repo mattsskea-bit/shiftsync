@@ -1,4 +1,4 @@
-import { seed, scan, decide, demoRaw, id } from '../shared/engine.js';
+import { seed, scan, decide, demoRaw, id, deleteProfile } from '../shared/engine.js';
 export const offline =
   globalThis.SHIFTSYNC_OFFLINE === true ||
   location.protocol === 'file:' ||
@@ -37,6 +37,13 @@ export async function api(url, method = 'GET', body) {
   }
   const parts = url.split('/').slice(1);
   if (parts[0] === 'profiles') {
+    if (method === 'DELETE' && parts.length === 2) {
+      const next = structuredClone(local);
+      deleteProfile(next, parts[1], body);
+      localStorage.setItem('shiftsync-demo-v1', JSON.stringify(next));
+      local = next;
+      return { workspace: structuredClone(local) };
+    }
     const p = local.profiles.find((p) => p.id === parts[1]);
     if (parts[2] === 'sync') {
       const run = scan(local, p, demoRaw(p, body?.simulate || p.sourceId === 'demo-work' ? 1 : 0));

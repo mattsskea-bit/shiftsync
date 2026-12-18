@@ -72,6 +72,72 @@ export function fingerprint(e) {
 export function sourceKey(profile, event) {
   return profile.sourceId + '|' + event.sourceEventId;
 }
+function deletionPlan(state, profileId) {
+  const profile = state.profiles.find((p) => p.id === profileId);
+  if (!profile) throw Error('Profile not found. Refresh the calendar.');
+  const others = state.profiles.filter(
+    (p) => p.id !== profileId && p.sourceId === profile.sourceId,
+  );
+  const transfers = new Map();
+  const removed = new Set();
+  let count = 0,
+    shared = 0,
+    exported = Boolean(profile.destinationId);
+  for (const event of state.events) {
+    if (event.kind !== 'imported' || event.profileId !== profileId) continue;
+    if (event.destinationEventId || event.exportStatus === 'exported') exported = true;
+    // Older workspaces stored only the first matching profile. Recover matches from
+    // the accepted source title, never from a pending edit or an unrelated calendar.
+    const owner = others.find(
+      (p) =>
+        event.sharedProfileIds?.includes(p.id) ||
+        matching(event.originalTitle || '', p.identifiers) ||
+        (p.searchDescription && matching(event.details || '', p.identifiers)),
+    );
+    if (owner) {
+      transfers.set(event.id, owner);
+      if (!event.removed) shared++;
+    } else {
+      removed.add(event.id);
+      if (!event.removed) count++;
+    }
+  }
+  return { summary: { count, shared, exported }, transfers, removed, profile };
+}
+
+export function profileDeletionSummary(state, profileId) {
+  return deletionPlan(state, profileId).summary;
+}
+
+export function deleteProfile(state, profileId, confirmation) {
+  const { summary, transfers, removed, profile } = deletionPlan(state, profileId);
+  if (Object.keys(summary).some((key) => confirmation?.[key] !== summary[key]))
+    throw Error('Assignments changed. Refresh the calendar and review the deletion again.');
+  state.profiles = state.profiles.filter((p) => p.id !== profileId);
+  state.events = state.events.filter((e) => !removed.has(e.id));
+  for (const event of state.events) {
+    const owner = transfers.get(event.id);
+    if (owner) {
+      event.profileId = owner.id;
+      if (profile.destinationId !== owner.destinationId) {
+        delete event.destinationEventId;
+        event.exportStatus = 'local';
+      }
+    }
+    if (event.sharedProfileIds)
+      event.sharedProfileIds = event.sharedProfileIds.filter(
+        (id) => id !== profileId && id !== event.profileId,
+      );
+  }
+  state.changes = state.changes.filter(
+    (c) => c.status !== 'pending' || (c.profileId !== profileId && !removed.has(c.eventId)),
+  );
+  state.runs = state.runs.filter((r) => r.profileId !== profileId);
+  state.notifications = state.notifications.filter(
+    (n) => n.profileId !== profileId && !n.conflictKey?.split('|').some((id) => removed.has(id)),
+  );
+}
+
 export function scan(state, profile, raw, { demo = false } = {}) {
   const run = {
     id: id(),
@@ -94,7 +160,11 @@ export function scan(state, profile, raw, { demo = false } = {}) {
     if (!existing && !match) continue;
     if (existing?.removed && !match) continue;
     // Prevent a second profile from duplicating an existing canonical source event.
-    if (existing && existing.profileId !== profile.id) continue;
+    if (existing && existing.profileId !== profile.id) {
+      if (match && !existing.removed && !existing.sharedProfileIds?.includes(profile.id))
+        (existing.sharedProfileIds ??= []).push(profile.id);
+      continue;
+    }
     const next = match
       ? {
           title: formatTitle(r.title, profile.identifiers),
@@ -195,6 +265,7 @@ export function scan(state, profile, raw, { demo = false } = {}) {
       id: id(),
       at: run.at,
       title: run.changes + ' schedule change' + (run.changes === 1 ? '' : 's'),
+      profileId: profile.id,
       body: 'Review the latest changes in ' + profile.name + '.',
       read: false,
     });

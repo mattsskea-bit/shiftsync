@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { connectMongo, createMongoStore } from '../server/store.js';
 import { clientFor } from '../server/google.js';
+import { seed, deleteProfile, profileDeletionSummary } from '../shared/engine.js';
 const uri = process.env.MONGO_URI;
 test(
   'MongoDB persistence, session TTL, tenant separation and atomic OAuth consumption (opt-in local integration)',
@@ -68,6 +69,23 @@ test(
       assert.deepEqual(await store.getState('user-b'), second);
       assert.equal(await store.sourceRevision('user-b'), 0);
       assert.equal(await store.sharesGrant('user-b', 'source', shared.account), false);
+      const workspace = seed();
+      await store.setState('delete-a', workspace);
+      await store.setState('delete-b', workspace);
+      const edited = await store.getState('delete-a');
+      deleteProfile(edited, 'p1', profileDeletionSummary(edited, 'p1'));
+      await store.setState('delete-a', edited);
+      await conn.close();
+      conn = await connectMongo(uri);
+      store = await createMongoStore(conn.db(), prefix);
+      const persisted = await store.getState('delete-a');
+      assert.deepEqual(
+        persisted.events,
+        workspace.events.filter((e) => e.profileId !== 'p1'),
+      );
+      assert.equal(persisted.profiles.length, 2);
+      assert.equal(persisted.changes.length, 0);
+      assert.deepEqual(await store.getState('delete-b'), workspace);
       assert.equal((await store.getSession('session-key')).uid, 'user-a');
       await store.setSession('expired', { uid: 'user-a', expires: new Date(Date.now() - 1000) });
       assert.equal(await store.getSession('expired'), null);
