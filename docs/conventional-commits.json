@@ -1,0 +1,32 @@
+{
+  "convention": "Conventional Commits",
+  "format": "<type>(<optional-scope>): <description>",
+  "types": {
+    "chore": "Configuration and maintenance",
+    "feat": "New functionality",
+    "fix": "Bug fixes",
+    "docs": "Documentation",
+    "test": "Tests and AI evaluations",
+    "refactor": "Code restructuring without changing behaviour",
+    "ci": "CI/CD configuration",
+    "perf": "Performance improvements"
+  },
+  "examples": {
+    "chore": "chore: configure ESLint for ShiftSync",
+    "feat": "feat(client): show pending assignment changes",
+    "fix": "fix(engine): prevent duplicate assignment imports",
+    "docs": "docs: explain read-only source calendar access",
+    "test": "test(api): verify workspace isolation",
+    "refactor": "refactor(server): simplify session validation",
+    "ci": "ci: run npm run check on pull requests",
+    "perf": "perf(engine): speed up assignment matching"
+  },
+  "guidelines": [
+    "Use lowercase commit types",
+    "Use imperative language",
+    "Keep descriptions concise",
+    "Use optional scopes to identify affected components",
+    "Keep commits focused on a single logical change",
+    "Avoid unrelated changes in the same commit"
+  ]
+}

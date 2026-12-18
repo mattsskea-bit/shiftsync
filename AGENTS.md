@@ -14,6 +14,16 @@ ShiftSync 0.2.0 is a private, local-development MERN application that aggregates
 - Preserve the existing responsive interface and functionality. Do not regenerate the project or replace working architecture unnecessarily.
 - Do not deploy the application or connect real Google Calendar accounts during local development tasks unless explicitly approved.
 
+## Engineering workflow
+
+- Work on one approved feature or user story at a time. Stop once its acceptance criteria are satisfied.
+- GitHub is the single source of truth. Matthew owns all Git operations. Codex may inspect Git read-only but must never stage, commit, push, merge, switch branches, reset, stash, or otherwise mutate Git state.
+- Inspect only relevant files and avoid rereading unchanged files. Make targeted changes to existing files and follow the existing architecture and coding conventions.
+- Do not refactor unrelated code. Justify any new dependencies before adding them.
+- Match testing effort to complexity and risk. Never repeat successful verification unnecessarily or weaken security, accessibility, or quality checks.
+- All commits and suggested commit messages must follow the Conventional Commits format, types, and guidelines in `docs/conventional-commits.json`.
+- Keep every completion report concise and include changed files, test results, outstanding issues, and a suggested conventional commit message.
+
 ## Architecture
 
 - `client/` contains the React UI, API client, and responsive styles; Vite builds it into `dist/`.
@@ -37,6 +47,8 @@ ShiftSync 0.2.0 is a private, local-development MERN application that aggregates
 - Prefer focused, minimal edits. Update existing documentation when behavior changes; do not create duplicate specifications.
 
 ## Testing expectations
+
+Use `npm run lint` for ESLint alone. `npm run check` runs lint, tests, and the production build in order. A successful combined run covers the test and build steps below.
 
 Before handing off a change, run the focused tests relevant to the change and, for application changes, run:
 
