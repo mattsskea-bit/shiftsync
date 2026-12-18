@@ -1,0 +1,61 @@
+# ShiftSync development instructions
+
+## Scope and non-negotiable requirements
+
+ShiftSync 0.2.0 is a private, local-development MERN application that aggregates matching assignments from multiple Google Calendars into a personal master calendar.
+
+- Never modify, delete, or create anything in a source calendar.
+- Source connections must use read-only Google OAuth permissions only (`calendar.events.readonly` and `calendar.calendarlist.readonly`).
+- Google destination writes are allowed only for explicitly authorised calendars created by ShiftSync.
+- New assignments import automatically. Changes to existing imported assignments require explicit user approval.
+- Never expose credentials, tokens, private calendar data, or sensitive database values in logs, source control, or frontend code.
+- Preserve multi-user data isolation. Workspace identity must come from the authenticated server session, never from a client-supplied workspace ID.
+- GDPR, OWASP Top 10 security, and WCAG 2.2 AA accessibility are release priorities. The current MVP is not a compliance certification.
+- Preserve the existing responsive interface and functionality. Do not regenerate the project or replace working architecture unnecessarily.
+- Do not deploy the application or connect real Google Calendar accounts during local development tasks unless explicitly approved.
+
+## Architecture
+
+- `client/` contains the React UI, API client, and responsive styles; Vite builds it into `dist/`.
+- `server/` contains the Express API, configuration validation, session/workspace persistence, Google OAuth/API adapters, and notifications.
+- `shared/engine.js` contains matching, deduplication, conflict, approval, and assignment-import rules shared by tests and the server.
+- `docker/` and `compose.yaml` provide authenticated local MongoDB 7 with a named persistent volume and a least-privilege application user.
+- `scripts/` contains safe local setup, environment checks, and opt-in MongoDB integration-test commands.
+- `tests/` contains Node unit/API/configuration tests; `cypress/` contains browser end-to-end coverage.
+- Demo mode is the default when `.env` is absent or `DEMO_MODE` is not `false`; it uses synthetic data and must never call Google, SMTP, push, or MongoDB services.
+- Live mode uses MongoDB, server-side sessions, role-separated Google OAuth clients, encrypted refresh tokens, and an authenticated workspace boundary.
+
+## Development conventions
+
+- Use Node.js 22.9+ (Node 24 LTS is recommended) and the committed `package-lock.json`; install with `npm ci` or `npm.cmd ci` when PowerShell execution policy blocks `npm.ps1`.
+- Keep source reads and destination writes in separate Google roles and clients. Validate OAuth grants against an exact role scope allowlist.
+- Treat all request input as untrusted: validate with the existing Zod schemas, use session-derived identity, and retain CSRF/origin, rate-limit, security-header, and secure-cookie protections.
+- Keep secrets in the local `.env` only. Never commit `.env`, credentials, tokens, private URLs, database passwords, generated logs, or test data containing private calendar information.
+- Do not change the named MongoDB volume or delete database data to make setup pass. Use migrations/backups for future schema changes.
+- Keep logs generic and redacted. Do not log OAuth codes, access/refresh tokens, calendar event payloads, passwords, or encryption keys.
+- Maintain keyboard access, visible focus, semantic labels, responsive layouts, reduced-motion support, contrast preferences, and WCAG 2.2 AA expectations when changing UI.
+- Prefer focused, minimal edits. Update existing documentation when behavior changes; do not create duplicate specifications.
+
+## Testing expectations
+
+Before handing off a change, run the focused tests relevant to the change and, for application changes, run:
+
+```powershell
+npm test
+npm run build
+npm run check:local
+```
+
+For local MongoDB work, start Docker Desktop and run:
+
+```powershell
+npm ci
+npm run setup:local
+docker compose up -d
+docker compose ps
+npm run test:mongo
+```
+
+`npm run setup:local` must not overwrite an existing `.env`. `npm run check:local` may exit nonzero until Google login credentials are configured; that is an expected configuration requirement, not an application defect. Never use real Google accounts or calendars in automated tests; use demo mode, mocks, or controlled test infrastructure approved for the task.
+
+The full release gate additionally requires Cypress/browser checks, live-provider tests with controlled accounts, adversarial tenant/source-immutability tests, dependency and threat-model review, accessibility automation plus manual keyboard/screen-reader testing, and GDPR/data-retention review. These are not implied by a passing local unit test run.

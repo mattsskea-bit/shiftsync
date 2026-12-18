@@ -1,0 +1,37 @@
+{
+  "name": "shiftsync",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k \"node --env-file-if-exists=.env --watch server/index.js\" \"vite --host 127.0.0.1\"",
+    "build": "vite build",
+    "start": "node --env-file-if-exists=.env server/index.js",
+    "test": "node --test tests/*.test.js",
+    "e2e": "cypress run",
+    "setup:local": "node scripts/setup-local.js",
+    "check:local": "node --env-file-if-exists=.env scripts/check-local.js",
+    "test:mongo": "node --env-file-if-exists=.env scripts/test-mongo.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "mongodb": "^6.17.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "lucide-react": "^0.468.0",
+    "helmet": "^8.1.0",
+    "express-rate-limit": "^7.5.0",
+    "google-auth-library": "^9.15.1",
+    "zod": "^3.25.0",
+    "nodemailer": "^7.0.0",
+    "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "vite": "^6.3.5",
+    "concurrently": "^9.1.2",
+    "cypress": "^14.5.0"
+  },
+  "engines": {
+    "node": ">=22.9.0"
+  }
+}

@@ -1,0 +1,152 @@
+# ShiftSync 0.2.0 — Windows local setup and private iOS testing
+
+This release turns local MongoDB and Google OAuth into explicit setup steps. The application still works in in-memory demo mode when no .env exists. Never send OAuth secrets, local database passwords, private calendar URLs or the encryption key in chat or screenshots.
+
+## 1. Prerequisites on Windows
+
+- Node.js 24 LTS (Node >= 22.9 supported by the project).
+- Docker Desktop for Windows, using the WSL 2 backend if supported: https://docs.docker.com/desktop/setup/install/windows-install/
+- VS Code (optional). Use the PowerShell terminal inside the extracted shiftsync directory.
+- A personal Google Cloud account/project with permission to configure OAuth. Use fictional test calendars first.
+
+Start Docker Desktop and wait for its engine to be ready.
+
+```powershell
+node --version
+npm --version
+docker --version
+docker compose version
+```
+
+If PowerShell blocks npm.ps1 due to an execution policy, use npm.cmd instead of npm; do not lower machine security policy solely for the project.
+
+## 2. Install and generate local secrets
+
+Extract this release into a new directory (especially if you already have files or local edits in 0.1.0).
+Open a terminal from the folder containing package.json.
+
+```powershell
+npm ci
+npm run setup:local
+```
+
+The generator creates a new .env and refuses to overwrite an existing one. It generates random independent local MongoDB root/app passwords and a 32-byte encryption key without printing them. The .env has DEMO_MODE=false, a local authenticated Mongo URI and APP_ORIGIN=http://localhost:3000. It is ignored by Git. Keep it private and backed up securely; replacing the TOKEN_KEY makes encrypted connections unreadable and would require a migration of the protected calendar registry. On Windows, use an access-restricted directory; POSIX file mode flags do not replace Windows ACLs.
+
+Docker MongoDB root is used only for development administration. The Express application connects with a separate readWrite user scoped to the shiftsync database.
+
+If you had a .env from 0.1.0, back it up and fill the new fields deliberately; the generator does not alter it. The authenticated Compose service uses a new named local volume rather than silently trying to migrate an older unauthenticated database. If you have any previous real data, plan a proper backup/migration instead of deleting it.
+
+## 3. Start and test MongoDB
+
+```powershell
+docker compose up -d
+docker compose ps
+```
+
+Wait until the Mongo service shows healthy. In case of an error, inspect `docker compose logs mongo` privately; do not share log lines containing credentials. The MongoDB port is bound only to 127.0.0.1, never the public network. The named volume persists database records on restarts.
+
+```powershell
+npm run test:mongo
+```
+
+This opt-in test actually connects to MongoDB, uses randomly named test collections in shiftsync, verifies persistent reads after reconnect, tenant identity and one-time OAuth transaction consumption, then cleans up those test collections. No Google API is used.
+
+```powershell
+npm run check:local
+```
+
+The checker reports the database connection and which OAuth roles have configuration, without printing secret values. Before you set Google login credentials, it will report login not configured and exit nonzero; the MongoDB check can nevertheless pass.
+
+## 4. Configure Google Cloud OAuth
+
+Use Google Auth Platform in the Cloud console (https://console.cloud.google.com/auth/overview). Recommended: create separate Cloud projects for the source read-only and destination write client, and isolate login and private availability as additional projects. This avoids scope aggregation and supports the non-negotiable source-read-only rule. For this release there are four separate Web application OAuth client IDs/secret pairs. Do not reuse the same client across roles. There is no API key or service account.
+
+Create the Login role first; once the sign-in flow works, create the remaining roles one at a time.
+
+For each project:
+1. Set up Google Auth Platform Branding, support contact and Audience.
+2. Select External (Testing) for a personal/development Google account. If a Google Workspace organisation owns the calendar and needs to authorize external apps, work with the admin; do not bypass restrictions.
+3. Add yourself and, later, the invited tester's Google account as test users as appropriate to the role. Source and destination accounts can differ. Each account that grants access must be an eligible test user in the corresponding project.
+4. Enable Google Calendar API under APIs & Services on the source, busy and destination projects only.
+5. Under Data Access, add only the role-specific scopes below. Google consent may display the human-readable permissions.
+6. In Clients, click Create client → Web application. Set exactly the authorized redirect URI for the role. Since the OAuth code exchange is server-side, client credentials belong only in the server configuration; there is no need to embed credentials in the React app.
+7. Save the client ID and client secret locally, then edit .env, ideally using the VS Code editor (not a shell command that stores the secret in command history). Restart the backend after changes.
+
+| Role | Authorized redirect (exact) | .env fields |
+|---|---|---|
+| Login | http://localhost:3000/auth/login/callback | GOOGLE_LOGIN_ID, GOOGLE_LOGIN_SECRET |
+| Source — read only | http://localhost:3000/auth/source/callback | GOOGLE_SOURCE_ID, GOOGLE_SOURCE_SECRET |
+| Private availability — busy only | http://localhost:3000/auth/busy/callback | GOOGLE_BUSY_ID, GOOGLE_BUSY_SECRET |
+| Work destination — app-created only | http://localhost:3000/auth/destination/callback | GOOGLE_DESTINATION_ID, GOOGLE_DESTINATION_SECRET |
+
+Role scopes:
+- Login: openid, email, profile (Google Identity / OpenID Connect).
+- Source: openid, https://www.googleapis.com/auth/calendar.events.readonly, https://www.googleapis.com/auth/calendar.calendarlist.readonly.
+- Busy: openid, https://www.googleapis.com/auth/calendar.freebusy.
+- Destination: openid, https://www.googleapis.com/auth/calendar.app.created.
+
+**Never request full calendar or broad calendar.events write scopes.** The app validates granted scope claims and rejects unexpected scopes. Only the destination adapter can create a secondary work calendar and manage app-owned event copies in registered destinations. It checks the source/destination role registry. Source connectors only call read endpoints. The Busy connector queries free/busy times, not event titles. Google Calendar APIs have their own permission boundaries; these protections still require a real end-to-end test before any real work calendar is connected.
+
+Google testing-mode refresh tokens for Calendar access typically expire after seven days. The account can reconnect from Settings. For stable longer-term staging investigate verification/publishing requirements; do not bypass the consent process.
+
+## 5. Start ShiftSync using the canonical local origin
+
+After at least the login credentials are entered:
+
+```powershell
+npm run check:local
+npm run build
+npm start
+```
+
+Open **http://localhost:3000** (not 127.0.0.1 or localhost:5173 for the OAuth flow). Both the .env APP_ORIGIN and the Google callbacks must match exactly. The backend serves the compiled React application and local API on port 3000. Stop with Ctrl+C.
+
+For in-memory UI development use a separate development directory without .env or set DEMO_MODE=true (do not mix live data and demo accounts). `npm run dev` is the Vite hot-reload mode; for live OAuth testing use the canonical port 3000 built server path above, or deliberately change APP_ORIGIN and callbacks to the matching front-end origin.
+
+Once signed in, Settings → Google connections:
+1. Connect the source Google account with permission to read the fictional shared test calendar.
+2. Connect Busy if you want to test overlap against personal appointments.
+3. Connect the destination Google account. Use Create work calendar to create a dedicated secondary calendar. Reconnecting this destination must use the same Google account.
+4. New sync → choose source → enter your fake name/initials → select master-only or app-created destination → import. New matches import automatically; changes to previously imported assignments require review.
+
+Prove persistence: restart ShiftSync, reload the browser and verify the same Google login restores workspace preferences and profiles. Then stop and start Docker Compose without deleting volumes and verify persistence again.
+
+## 6. Source immutability acceptance test (before real data)
+
+Create a test source calendar in Google Calendar with fictional assignments, owned by a different test account if possible. Grant the source-connected account reader access. Record original event title, date/time, description, colour and sharing permissions. Create the work destination through ShiftSync, and run a test sync. Check that events appear only in the master calendar/destination and the original source is unchanged.
+
+Modify a fictional source event directly from its owner's Google Calendar UI. Scan now → verify one review item → approve → verify only the copied event changes. Dismiss a change → copy remains unchanged. Cancel a test source event → removal should require approval; confirm no source modifications originate from ShiftSync. Attempt source-as-destination with a test event; application must refuse. Test sign-in with a different eligible tester account, verifying user isolation. All of these live checks must pass before use with actual employer data.
+
+## 7. Later: hosted HTTPS staging for iOS
+
+The Windows development server binds to loopback. A remote iPhone cannot use its localhost, and Google OAuth needs the actual HTTPS staging callback, not a local LAN address. Do not expose the database or forward local ports to the internet for user testing.
+
+When local integration is verified:
+- Deploy a private beta on an EU-hosted staging service with HTTPS, a separate database, encrypted storage/backups and network restrictions. Node currently listens on loopback; deploy behind a properly configured reverse proxy or update the bind/network model for the chosen hosting provider.
+- Create separate staging OAuth credentials and register each callback with the actual staging HTTPS domain. Store secrets in a managed secret store, separate from frontend assets and logs.
+- Set APP_ORIGIN to the exact HTTPS staging origin and ALLOWED_LOGIN_EMAILS to the developer and iOS tester's verified Google email addresses. Nonlocal live origins require HTTPS and an explicit allowlist. Google test-user lists also apply to each OAuth project.
+- Do not copy the development .env or database into production. Enable only the one invited person initially. Use synthetic data for usability testing; employer/organiser approval and legal/privacy review before real calendar data.
+- The tester opens the same responsive web app in Safari on iOS, no native app needed. Validate Google login, responsive layout, agenda view, modal, keyboard/VoiceOver, notifications and conflict review. Web push requires separate configuration and supported browser/device conditions; no notification channel is assumed to work without testing.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Docker daemon unavailable | Start Docker Desktop and wait for its engine. |
+| MongoDB auth failed | .env must match the credentials used when the named volume was first initialized. Preserve the volume; use a documented password rotation or fresh test volume only if intended. |
+| Local port 27017 occupied | Change MONGO_PORT and matching URI port together in .env. |
+| Login disabled | Configure the login ID and secret then restart. |
+| redirect_uri_mismatch | Use the exact localhost:3000 callback for each separate client. |
+| access_denied | Verify Google test-user list and account policy. Never ask for a broader write scope. |
+| Grant could not be verified | Verify role-specific approved scopes, project isolation, consent and client ID/secret. |
+| Sync fails after several days | Reconnect the matching Google account (Testing refresh token expiration or revocation). |
+| Need to stop local services | Ctrl+C for Node; docker compose stop for Mongo. Don't run down -v unless you intend to permanently delete the test database. |
+
+Official references:
+- https://developers.google.com/workspace/guides/configure-oauth-consent
+- https://developers.google.com/workspace/guides/create-credentials
+- https://developers.google.com/identity/protocols/oauth2/web-server
+- https://developers.google.com/identity/protocols/oauth2
+- https://developers.google.com/workspace/calendar/api/auth
+- https://docs.docker.com/desktop/setup/install/windows-install/
+- https://www.mongodb.com/docs/mongodb-shell/write-scripts/env-variables/

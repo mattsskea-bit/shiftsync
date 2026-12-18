@@ -1,0 +1,65 @@
+# ShiftSync 0.2.0 — Windows MongoDB + Google OAuth
+
+A responsive, multi-calendar scheduling workspace. Import only matching assignments into a MongoDB-backed master calendar; never mutate source calendars. New assignments are imported automatically. Existing copied events change only after approval. This is a local development MVP, **not an approved production SaaS or verified live Google integration**.
+
+## Start here: no Google credentials needed
+
+1. Install Node.js 22+ (24 recommended).
+2. In this directory: `npm ci`.
+3. Run `npm run build` then `npm start`.
+4. Open **http://localhost:3000**. Demo mode is on by default and uses isolated in-memory workspaces with synthetic assignments.
+5. For frontend hot reload use `npm run dev`, then open http://localhost:5173.
+
+Try New sync → enter a profile name and fictional URL → add your identifiers → choose master calendar only → Create & sync. Existing demo data includes conflicts and a pending change. Use Edit profile → Simulate source change to test the review workflow. Demo mode never reaches Google, SMTP, or a push provider. Restarting the server resets its demo workspaces; the separately provided standalone HTML persists demo data in browser local storage where available. Do not enter real private URLs in the standalone or demo.
+
+## What is implemented
+
+- React/Vite interface with desktop, tablet and mobile breakpoints, dark/light modes, accessible native dialog, focus indicator, keyboard interaction, reduced-motion and higher-contrast preferences. Phones default to chronological agenda; the week grid can scroll independently.
+- Master weekly calendar, agenda, manual local events, personal labels/notes, private Busy blocks, overlap highlighting and conflict details.
+- Saved profiles and identifiers, run history, individual or all-profile sync, pause/resume, review inbox, pending indicators, in-app notifications, data export and account-data deletion.
+- Unicode whole-token matching, names/initials case-insensitive, automatic new events, fallback title Work, optional permitted descriptions, deduplication by calendar + source event ID, confirmed removal only.
+- Node/Express API, MongoDB live workspace repository, server-scoped session identity, validation, throttling, security headers, CSRF header + origin checks, role-specific Google OAuth with state/PKCE, encrypted refresh tokens; Google API adapters for source read, private Busy and app-created destinations; strict scope validation, OIDC nonce, one-time OAuth transaction consumption, role-specific reauthorization, authenticated Docker database setup and staging login allowlist.
+- Hourly polling process in live mode; generic email and browser push provider adapters (require configuration and real testing). No webhooks yet. No billing yet.
+- Node tests plus Cypress test specs; Chromium smoke checks conducted during development. See docs/TESTING.md.
+
+## Local live Google integration (experimental)
+
+Follow [Windows setup and OAuth registration](docs/WINDOWS-SETUP.md). The new setup generator makes an authenticated local Docker database and a private .env. Run, from the extracted project directory:
+
+```powershell
+npm ci
+npm run setup:local
+docker compose up -d
+npm run test:mongo
+```
+
+Register the four separate role-specific Google OAuth Web clients, put their credentials in .env, then run:
+
+```powershell
+npm run check:local
+npm run build
+npm start
+```
+
+Open http://localhost:3000. Source read access and destination write access are deliberately separate. Never share credentials, change the TOKEN_KEY casually or use arbitrary writable calendars as destinations. No actual Google or MongoDB Docker instance was available in the development sandbox, so the real integration is still awaiting the above local tests. The Docker volume is named and separate from any prior unauthenticated development database. The README and security docs describe remaining release blockers.
+
+## Notifications
+
+In-app notifications are available in demo and live mode. Optional provider integration: configure SMTP_URL (trusted SMTP service) and MAIL_FROM. Configure VAPID keys (`npx web-push generate-vapid-keys`) and VAPID_SUBJECT for browser push. Enable in Settings. Generic external notifications omit event details. HTTPS is required in deployment and push support depends on browser/device capabilities. Real provider delivery, expiry/retry and consent need testing before release.
+
+## Testing
+
+`npm test`: Node unit + local Express integration tests. `npm run build`: bundle React.
+
+`npm start` in a separate terminal, then `npm run e2e`: Cypress. The Cypress binary must be installed (`npx cypress install`). The development environment blocked the binary download; the suite is included but has not been executed. Independent Chromium checks covered four viewport widths and user workflows.
+
+## Architecture / limitations
+
+See docs/SECURITY.md and docs/TESTING.md for release blockers. Local live mode uses one Express process, a single workspace document per user and serial mutation queue. This is intentionally a small foundation, not a horizontally scaled SaaS. Use an actual database migration and durable, idempotent distributed worker/outbox before public deployment. Google OAuth approval, production security assessment, data protection review and manual assistive technology testing are mandatory. Do not expose demo/live server to the internet as-is.
+
+References:
+- Google Calendar scopes: https://developers.google.com/workspace/calendar/api/auth
+- Google FreeBusy reference: https://developers.google.com/workspace/calendar/api/v3/reference/freebusy/query
+- Google OAuth web server flow: https://developers.google.com/identity/protocols/oauth2/web-server
+- OWASP Top 10:2025: https://top10.owasp.org/2025/
+- WCAG 2.2: https://www.w3.org/TR/WCAG22/

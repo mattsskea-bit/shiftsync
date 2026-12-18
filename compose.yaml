@@ -1,0 +1,22 @@
+services:
+  mongo:
+    image: mongo:7.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:?Run npm run setup:local first}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Run npm run setup:local first}
+      MONGO_APP_USER: ${MONGO_APP_USER:?Run npm run setup:local first}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:?Run npm run setup:local first}
+    volumes:
+      - mongo-data:/data/db
+      - ./docker/init-mongo.js:/docker-entrypoint-initdb.d/10-shiftsync.js:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --host 127.0.0.1 --username \"$$MONGO_APP_USER\" --password \"$$MONGO_APP_PASSWORD\" --authenticationDatabase shiftsync --eval \"db.runCommand({ping:1}).ok\" | grep '^1$'"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+volumes:
+  mongo-data:
+    name: shiftsync-authenticated-local-data-v1
