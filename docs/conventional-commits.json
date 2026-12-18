@@ -27,6 +27,18 @@
     "Keep descriptions concise",
     "Use optional scopes to identify affected components",
     "Keep commits focused on a single logical change",
-    "Avoid unrelated changes in the same commit"
-  ]
+    "Avoid unrelated changes in the same commit",
+    "Use LF for text files and keep broad formatting changes in separate chore commits",
+    "Matthew owns Git operations and reviews the staged content before committing"
+  ],
+  "formatting": {
+    "setup": "After npm ci, Matthew runs git config --local core.hooksPath .githooks once per clone. Check for existing custom hooks before switching paths.",
+    "windows": "Use Git for Windows and npm.cmd in PowerShell. When first adding the hook, Matthew should use git add --chmod=+x -- .githooks/pre-commit to preserve executable permissions on Unix.",
+    "format": "npm run format -- <paths>",
+    "check": "npm run format:check -- <paths>",
+    "checkStaged": "npm run format:staged",
+    "partialStaging": "The hook checks entire staged files. It never rewrites files or changes the index. Formatting a working copy can affect unstaged edits. Review each hunk before staging.",
+    "legacyFiles": "If existing formatting prevents a commit, isolate formatting in a focused chore commit before staging the feature. Avoid repository-wide formatting or line-ending renormalisation.",
+    "example": "chore(format): format the calendar adapter"
+  }
 }

@@ -22,6 +22,9 @@ ShiftSync 0.2.0 is a private, local-development MERN application that aggregates
 - Do not refactor unrelated code. Justify any new dependencies before adding them.
 - Match testing effort to complexity and risk. Never repeat successful verification unnecessarily or weaken security, accessibility, or quality checks.
 - All commits and suggested commit messages must follow the Conventional Commits format, types, and guidelines in `docs/conventional-commits.json`.
+- Use the pinned Prettier version and LF line endings. Format only intended files with `npm run format -- <paths>` and verify them with `npm run format:check -- <paths>`. Keep unrelated formatting out of feature commits. Use a separate formatting commit when an existing file needs broad cleanup.
+- Matthew activates the tracked pre-commit hook once per clone using the setup in `docs/conventional-commits.json`. The hook and `npm run format:staged` check complete staged files, including partially staged files. Neither writes, stages or stashes changes. Review unstaged edits before formatting a partially staged file.
+- Keep secrets, dependencies and generated output out of formatting using `.prettierignore`. Formatting checks complement ESLint and do not replace security checks.
 - Keep every completion report concise and include changed files, test results, outstanding issues, and a suggested conventional commit message.
 
 ## Architecture
