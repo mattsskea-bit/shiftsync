@@ -1,9 +1,11 @@
 # Hard source immutability and production gates
 
 ## Non-negotiable invariant
+
 A source calendar is never a mutation target. Source access uses calendar.events.readonly and calendar.calendarlist.readonly. The source reader has no calendar mutation method. The separate busy role uses calendar.freebusy only. The only calendar mutation operations in the current code are creating a new secondary destination and managing ShiftSync-marked copied events inside it. Destination allowlist, source/destination role registry, separate role-specific OAuth client, narrow calendar.app.created scope and destination-event ownership checks are independent barriers. These protections are not certified or tested using live Google credentials yet.
 
 ## Security / privacy
+
 - OAuth redirects use state, PKCE, server-side token exchange, Google ID-token verification, role separation, secure HTTP-only same-site cookies and login session rotation. Production TLS enforced by configuration. Encrypt refresh tokens with AES-256-GCM and tenant+role associated data.
 - Strict field validation, session-derived workspace identity, no public workspace-ID routes, no regex injection from identifier strings, React escaping and CSP. No arbitrary remote calendar URL fetches. External push endpoints are provider allowlisted. No guest lists, attendees, or conferencing information copied; optional descriptions off by default. Busy query retrieves blocks only.
 - User settings/credentials are separated logically; source events that do not match are not persisted. Source identifiers may be sensitive, so protect workspace data and backups. The role registry retains keyed hashes for the hard no-role-switch rule; establish documented retention and key migration before real data.
@@ -12,6 +14,7 @@ A source calendar is never a mutation target. Source access uses calendar.events
 - This is NOT a guarantee of GDPR or OWASP compliance. Complete appropriate legal basis, controller/processor mapping, DPIA assessment if appropriate, privacy notice, DPAs/subprocessor and international transfer review, data retention and backup erasure, DSAR processes, breach response and security policy before launch.
 
 ## P0 pre-public-launch gates
+
 1. Test source immutability with real Google test accounts, inspect consent and token scopes; adversarial cross-tenant/source aliases, race and retry tests; disallow launch if any source modification is possible. Separate Google projects for read/busy/write to avoid scope aggregation.
 2. Google OAuth verification and employer approval; confirm no prohibited redistribution. Dedicated app-created destinations only. No public registration until deployment gate is cleared.
 3. Authenticated EU Mongo deployment with access restrictions, TLS, encryption/keys in KMS separate from DB, backup encryption/rotation/restore, rate limit storage, network firewall, least privilege service identity. Replace local global lock and single workspace documents with transactional unique records, distributed job locks, queued idempotent writes and durable notification outbox. Define multi-account/reconnect/revoke and data migration semantics.
@@ -22,4 +25,5 @@ A source calendar is never a mutation target. Source access uses calendar.events
 8. Test push/email opt-in and delivery, retries/outbox and expiry. Google webhook renewal/verification and durable scheduler are later work. Establish safe billing and entitlements; no paid security/accessibility rights.
 
 ## Deliberate MVP constraints
+
 Only Google Calendar source IDs/readable account links and a self-created Google work destination are enabled. ICS feeds, arbitrary destination URLs, webhook-based near-real-time detection, paying customers, multi-region hosting and distributed scheduling require further development. No modifications to any real calendar were performed when building or testing this project.

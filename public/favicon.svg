@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <title>ShiftSync</title>
+  <defs>
+    <linearGradient id="brand" x1="10%" y1="-7%" x2="90%" y2="107%">
+      <stop stop-color="#b79bf8" />
+      <stop offset="1" stop-color="#7954d9" />
+    </linearGradient>
+  </defs>
+  <rect width="32" height="32" rx="10" fill="url(#brand)" />
+  <!-- CalendarRange, adapted for the 16px grid. Lucide ISC license.
+    Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather
+    (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+    Permission to use, copy, modify, and/or distribute this software for any purpose with
+    or without fee is hereby granted, provided that the above copyright notice and this
+    permission notice appear in all copies.
+  -->
+  <g fill="none" stroke="#171023" stroke-width="2" stroke-linecap="round">
+    <rect x="5" y="7" width="22" height="20" rx="3" />
+    <path d="M11 5v4M21 5v4M5 13h22M15 19h6M11 23h6M11 19h.01M21 23h.01" />
+  </g>
+</svg>

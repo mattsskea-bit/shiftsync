@@ -1,11 +1,17 @@
-import {existsSync,writeFileSync} from 'node:fs';
-import {randomBytes} from 'node:crypto';
-import {fileURLToPath} from 'node:url';
-const file=fileURLToPath(new URL('../.env',import.meta.url));
-if(existsSync(file)){console.error('Existing .env preserved. See .env.example to add missing settings, or back up your existing file first.');process.exitCode=1; }
-else{
- const root=randomBytes(24).toString('hex'),app=randomBytes(24).toString('hex'),token=randomBytes(32).toString('base64');
- const config=`# Local development only. Do not commit this file.
+import { existsSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+const file = fileURLToPath(new URL('../.env', import.meta.url));
+if (existsSync(file)) {
+  console.error(
+    'Existing .env preserved. See .env.example to add missing settings, or back up your existing file first.',
+  );
+  process.exitCode = 1;
+} else {
+  const root = randomBytes(24).toString('hex'),
+    app = randomBytes(24).toString('hex'),
+    token = randomBytes(32).toString('base64');
+  const config = `# Local development only. Do not commit this file.
 DEMO_MODE=false
 PORT=3000
 APP_ORIGIN=http://localhost:3000
@@ -37,5 +43,8 @@ VAPID_PUBLIC_KEY=
 VAPID_PRIVATE_KEY=
 VAPID_SUBJECT=
 `;
- writeFileSync(file,config,{flag:'wx',mode:0o600});console.log('Created .env with unique local MongoDB passwords and encryption key. No secrets printed. Fill Google OAuth credentials before enabling integrations.');
+  writeFileSync(file, config, { flag: 'wx', mode: 0o600 });
+  console.log(
+    'Created .env with unique local MongoDB passwords and encryption key. No secrets printed. Fill Google OAuth credentials before enabling integrations.',
+  );
 }

@@ -62,6 +62,7 @@ In-app notifications are available in demo and live mode. Optional provider inte
 See docs/SECURITY.md and docs/TESTING.md for release blockers. Local live mode uses one Express process, a single workspace document per user and serial mutation queue. This is intentionally a small foundation, not a horizontally scaled SaaS. Use an actual database migration and durable, idempotent distributed worker/outbox before public deployment. Google OAuth approval, production security assessment, data protection review and manual assistive technology testing are mandatory. Do not expose demo/live server to the internet as-is.
 
 References:
+
 - Google Calendar scopes: https://developers.google.com/workspace/calendar/api/auth
 - Google FreeBusy reference: https://developers.google.com/workspace/calendar/api/v3/reference/freebusy/query
 - Google OAuth web server flow: https://developers.google.com/identity/protocols/oauth2/web-server

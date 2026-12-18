@@ -4,8 +4,13 @@ import react from 'eslint-plugin-react';
 export default [
   {
     ignores: [
-      '**/node_modules/**', '**/dist/**', '**/coverage/**', '.tmp/**',
-      '.cypress-cache/**', 'cypress/screenshots/**', 'cypress/videos/**',
+      '**/node_modules/**',
+      '**/dist/**',
+      '**/coverage/**',
+      '.tmp/**',
+      '.cypress-cache/**',
+      'cypress/screenshots/**',
+      'cypress/videos/**',
     ],
   },
   {
