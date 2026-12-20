@@ -63,6 +63,22 @@ The checker reports the database connection and which OAuth roles have configura
 
 Use [Google Auth Platform](https://console.cloud.google.com/auth/overview). Each configured role requires its own dedicated Google Cloud project and Web application client. Never share projects across roles, other applications or independent ShiftSync installations. [Google revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke) can invalidate the user's grants for all clients in a project.
 
+### First live startup and database binding
+
+Stop older server versions first. For an existing legacy installation, verify the original login and role client IDs, origin and environment before starting. Historical legacy workspaces cannot prove the original login client ID. Legacy mode uses `GOOGLE_OAUTH_ENVIRONMENT` when set, then `NODE_ENV`, defaulting to `development`. Unified mode requires an explicit environment.
+
+Run `npm.cmd run check:local` to check compatibility without claiming a database. The first compatible live server startup registers a permanent [database binding](SECURITY.md#database-isolation) without rewriting workspaces. Configure all intended clients before starting. Changing client secrets alone preserves the binding. Changing mode, environment, origin or the configured client IDs (including adding or removing a role) requires a separate database until migration is approved. On mismatch, stop and verify the configuration and database selection. Never remove the binding to bypass the check.
+
+### Opt-in unified server testing (Task 004A.4)
+
+The default `GOOGLE_OAUTH_MODE=legacy` keeps the existing workflow. The following alternative is for a **fresh isolated installation** only. Never change an existing workspace's credentials, copy refresh tokens or run both modes against one database. Migration and frontend onboarding are pending.
+
+1. Use a separate local working directory, new application database and fresh `TOKEN_KEY`. Keep the existing installation and its secrets untouched. Use an isolated test account and fictional calendars only.
+2. In that installation's private environment, set `DEMO_MODE=false`, `GOOGLE_OAUTH_MODE=unified` and `GOOGLE_OAUTH_ENVIRONMENT=development`. Set the exact `APP_ORIGIN` and leave every legacy role ID, secret and project number blank.
+3. Independently verify one dedicated project and one web client for that environment. Confirm ownership, project history, exact redirect URI and absence of unrelated clients. Set `GOOGLE_UNIFIED_ID`, `GOOGLE_UNIFIED_SECRET` and `GOOGLE_UNIFIED_PROJECT_NUMBER` using the verified numeric project number. Never infer ownership from a client prefix. Staging and production require distinct projects, HTTPS and an explicit tester allowlist.
+4. The only callback is `http://localhost:3000/auth/login/callback` for the default origin. Both login and authenticated source reconnect use it. Request only `openid`, `email`, `calendar.calendarlist.readonly` and `calendar.events.readonly` (Calendar scopes use the Google API prefix). Busy and destination access are unavailable in this mode.
+5. Run `npm.cmd run check:local` before starting. Stop on any mismatch. The check cannot verify Cloud ownership. Do not start a live consent flow without approval. Use the same verified account on reconnect. If Google omits a refresh token and no valid saved grant exists, explicitly retry from `/auth/login?consent=retry` on your local origin. Provider revocation affects the whole unified grant and invalidates sessions. Local disconnection removes saved access only.
+
 ### Mandatory operator verification
 
 1. For each configured role, open the project's dashboard and record its numeric **Project number**. Check the client in **Google Auth Platform → Clients** against the exact client ID and redirect URI in use. Review all other clients and previous uses of that project. Use a fresh project if isolation is uncertain.

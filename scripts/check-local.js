@@ -1,4 +1,5 @@
 import { MongoClient } from 'mongodb';
+import { checkWorkspaceMode } from '../server/store.js';
 import { validateConfig, validateProjects, getConfiguredRoles } from '../server/config.js';
 let bad = false;
 try {
@@ -9,6 +10,7 @@ try {
   bad = true;
 }
 console.log('Mode: ' + (process.env.DEMO_MODE === 'false' ? 'live' : 'demo'));
+console.log('OAuth mode: ' + (process.env.GOOGLE_OAUTH_MODE === 'unified' ? 'unified' : 'legacy'));
 const roles = getConfiguredRoles();
 for (const [role, on] of Object.entries(roles))
   console.log(
@@ -36,11 +38,12 @@ if (process.env.MONGO_URI) {
     await mongo.connect();
     await mongo.db().command({ ping: 1 });
     const db = mongo.db();
+    if (process.env.DEMO_MODE === 'false') await checkWorkspaceMode(db);
     await db.collection('sessions').createIndex({ expires: 1 }, { expireAfterSeconds: 0 });
     console.log('MongoDB: connection and app-user index creation succeeded.');
   } catch {
     console.error(
-      'MongoDB: connection/auth failed. Check Docker Desktop, compose health and .env.',
+      'MongoDB: check authentication and workspace OAuth mode. Check Docker Desktop, compose health and .env.',
     );
     bad = true;
   } finally {

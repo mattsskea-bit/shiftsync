@@ -8,7 +8,7 @@ import {
 } from '../server/config.js';
 import { OAuth2Client } from 'google-auth-library';
 import { empty, scan, decide } from '../shared/engine.js';
-import { revokeSource, sealGrant } from '../server/google.js';
+import { revokeSource, sealGrant, unifiedConnection } from '../server/google.js';
 import {
   roleScopes,
   validateGrant,
@@ -463,4 +463,120 @@ test('mixed sync keeps inaccessible assignments, imports new matches once and qu
   assert.equal(state.events[3].removed, true);
   assert.deepEqual(state.events.slice(0, 2), before.slice(0, 2));
   assert.ok(calls.every((method) => method === 'GET'));
+});
+
+const unified = {
+  ...live,
+  GOOGLE_OAUTH_MODE: 'unified',
+  GOOGLE_OAUTH_ENVIRONMENT: 'development',
+  GOOGLE_UNIFIED_ID: '123-test.apps.googleusercontent.com',
+  GOOGLE_UNIFIED_PROJECT_NUMBER: '123',
+  GOOGLE_UNIFIED_SECRET: 'fictional',
+};
+test('unified mode requires explicit isolated configuration and exact identity plus read scopes', () => {
+  assert.deepEqual(validateConfig(unified).roles, {
+    login: true,
+    source: true,
+    busy: false,
+    destination: false,
+  });
+  for (const override of [
+    { GOOGLE_OAUTH_MODE: 'typo' },
+    { GOOGLE_UNIFIED_PROJECT_NUMBER: '456' },
+    { GOOGLE_OAUTH_ENVIRONMENT: '' },
+    { GOOGLE_UNIFIED_SECRET: '' },
+    { GOOGLE_LOGIN_ID: 'legacy' },
+    { GOOGLE_DESTINATION_SECRET: 'legacy' },
+    { GOOGLE_OAUTH_ENVIRONMENT: 'staging' },
+  ])
+    assert.throws(() => validateConfig({ ...unified, ...override }));
+  const required = [...roleScopes('source'), 'email'];
+  assert.deepEqual(roleScopes('unified'), required);
+  assert.ok(
+    validateGrant(
+      'unified',
+      required.join(' ').replace('email', 'https://www.googleapis.com/auth/userinfo.email'),
+    ),
+  );
+  for (const missing of required)
+    assert.throws(() => validateGrant('unified', required.filter((s) => s !== missing).join(' ')));
+  for (const extra of [
+    'profile',
+    'calendar',
+    'calendar.events',
+    'calendar.app.created',
+    'calendar.freebusy',
+    'calendar.acl',
+  ])
+    assert.throws(() =>
+      validateGrant(
+        'unified',
+        required.join(' ') +
+          ' ' +
+          (extra === 'profile' ? extra : 'https://www.googleapis.com/auth/' + extra),
+      ),
+    );
+});
+test('unified grant binds subject, workspace, client and environment and never exposes a writer', async (t) => {
+  const original = process.env;
+  process.env = { ...unified };
+  t.after(() => {
+    process.env = original;
+  });
+  const uid = 'google:fictional',
+    account = 'fictional';
+  const c = unifiedConnection(uid, account, 'fictional-refresh');
+  assert.equal(c.version, 1);
+  assert.ok(!JSON.stringify(c).includes('fictional-refresh'));
+  assert.throws(() => unifiedConnection(uid, 'different', 'fictional-refresh'));
+  assert.throws(() => unifiedConnection(uid, account, null));
+  assert.equal(unifiedConnection(uid, account, null, c), c);
+  const connect = (connection = c, user = uid, role = 'source') =>
+    clientFor({ connections: [connection] }, role, user, live.APP_ORIGIN);
+  assert.throws(() => connect(c, 'google:other'));
+  assert.throws(() => connect({ ...c, account: 'other' }, 'google:other'));
+  assert.throws(() => connect({ ...c, version: 2 }));
+  assert.throws(() => connect({ ...c, disabled: true }));
+  assert.throws(() => connect({ ...c, role: 'destination' }, uid, 'destination'));
+  for (const key of ['GOOGLE_UNIFIED_ID', 'GOOGLE_OAUTH_ENVIRONMENT', 'APP_ORIGIN']) {
+    process.env[key] = 'different';
+    assert.throws(() => connect());
+    process.env[key] = unified[key];
+  }
+  const reader = connect();
+  assert.deepEqual(Object.keys(reader), ['request']);
+  let scope = roleScopes('unified').join(' '),
+    calls = 0,
+    refreshes = 0;
+  t.mock.method(OAuth2Client.prototype, 'refreshAccessToken', async () => {
+    refreshes++;
+    return { credentials: { access_token: 'fictional', scope } };
+  });
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls++;
+    assert.equal(url.pathname, '/calendar/v3/users/me/calendarList');
+    assert.equal(options.redirect, 'error');
+    return Response.json({ items: [{ id: 'lab', accessRole: 'writer' }] });
+  });
+  const url = 'https://www.googleapis.com/calendar/v3/calendars/lab/events';
+  for (const method of ['POST', 'PATCH', 'DELETE', 'PUT'])
+    await assert.rejects(reader.request({ method, url }), /read-only/);
+  for (const path of ['/../acl', '/..', '/a%2fb', '?alt=json'])
+    await assert.rejects(reader.request({ method: 'GET', url: url + path }), /read-only/);
+  await assert.rejects(createDestination(reader), /read-only/);
+  for (const removed of [true, false])
+    await assert.rejects(
+      exportEvent(
+        reader,
+        { profiles: [], destinations: [{ id: 'lab', appCreated: true }] },
+        { id: '12', removed },
+        'lab',
+      ),
+      /read-only/,
+    );
+  assert.equal(refreshes, 0);
+  assert.equal((await listCalendars(reader))[0].id, 'lab');
+  scope += ' https://www.googleapis.com/auth/calendar.events';
+  await assert.rejects(listCalendars(reader));
+  assert.equal(calls, 1);
 });

@@ -1,5 +1,5 @@
 import { OAuth2Client } from 'google-auth-library';
-import { ROLES, validateProjects } from './config.js';
+import { ROLES, oauthBinding, unifiedMode, validateProjects } from './config.js';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 const scopes = {
   login: ['openid', 'email', 'profile'],
@@ -11,6 +11,7 @@ const scopes = {
   busy: ['openid', 'https://www.googleapis.com/auth/calendar.freebusy'],
   destination: ['openid', 'https://www.googleapis.com/auth/calendar.app.created'],
 };
+scopes.unified = [...scopes.source, 'email'];
 export const roleScopes = (role) => (Object.hasOwn(scopes, role) ? scopes[role] : undefined);
 const canonicalScope = (s) =>
   ({
@@ -30,37 +31,75 @@ export function validateGrant(role, scope) {
       throw Error('Required calendar permission was not granted');
   }
   if (!received.has('openid')) throw Error('Google identity permission not granted');
+  if (role === 'unified' && !received.has('email'))
+    throw Error('Verified email permission required');
   return true;
 }
 const calendarBase = 'https://www.googleapis.com/calendar/v3';
 const sourceClients = new WeakSet();
 export function oauth(role, origin) {
-  if (!roleScopes(role)) throw Error('Invalid connection role');
+  if (unifiedMode() !== (role === 'unified') || !roleScopes(role))
+    throw Error('Invalid connection role');
   const p = 'GOOGLE_' + role.toUpperCase();
   if (!process.env[p + '_ID'] || !process.env[p + '_SECRET'])
     throw Error('OAuth role is not configured');
   const client = new OAuth2Client(
     process.env[p + '_ID'],
     process.env[p + '_SECRET'],
-    origin + '/auth/' + role + '/callback',
+    origin + '/auth/' + (role === 'unified' ? 'login' : role) + '/callback',
   );
-  if (role === 'source') {
+  if (role === 'source' || role === 'unified') {
     sourceClients.add(client);
     const send = client.request.bind(client);
     client.request = async ({ method, url, params }) => {
       const path = url.startsWith(calendarBase) ? url.slice(calendarBase.length) : '';
       if (
         method !== 'GET' ||
+        new URL(url, calendarBase).href !== url ||
+        /%2f|%5c/i.test(path) ||
+        (params &&
+          Object.keys(params).some(
+            (k) =>
+              ![
+                'pageToken',
+                'maxResults',
+                'timeMin',
+                'timeMax',
+                'singleEvents',
+                'showDeleted',
+              ].includes(k),
+          )) ||
         !(
           path === '/users/me/calendarList' ||
           /^\/calendars\/[^/?#]+\/events(?:\/[^/?#]+)?$/.test(path)
         )
       )
         throw Error('Source access is read-only');
+      if (role === 'unified') return unifiedRead(client, url, params);
       return send({ method, url, params, retry: false, timeout: 15000 });
     };
   }
   return client;
+}
+// Validate each refreshed grant before any Calendar request. Avoid implicit library
+// retries with a new, unchecked access token or forwarding credentials on redirects.
+async function unifiedRead(client, url, params) {
+  const { credentials } = await client.refreshAccessToken();
+  if (!credentials.access_token) throw Error('Calendar access unavailable');
+  const scope =
+    credentials.scope ?? (await client.getTokenInfo(credentials.access_token)).scopes.join(' ');
+  validateGrant('unified', scope);
+  const target = new URL(url);
+  for (const [k, v] of Object.entries(params || {}))
+    if (v !== undefined) target.searchParams.set(k, v);
+  const response = await fetch(target, {
+    headers: { Authorization: 'Bearer ' + credentials.access_token },
+    redirect: 'error',
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok)
+    throw Object.assign(Error('Calendar read failed'), { response: { status: response.status } });
+  return { data: await response.json() };
 }
 function key() {
   const k = Buffer.from(process.env.TOKEN_KEY || '', 'base64');
@@ -121,6 +160,45 @@ export function assertWrite(state, destinationId, allSourceIds = []) {
   )
     throw Error('Protected source calendar: writes are forbidden');
 }
+function unifiedContext(uid, account) {
+  if (!unifiedMode() || typeof account !== 'string' || !account || uid !== 'google:' + account)
+    throw Error('Google identity mismatch');
+  return JSON.stringify([
+    'unified-v1',
+    'https://accounts.google.com',
+    oauthBinding(),
+    uid,
+    account,
+    'source',
+  ]);
+}
+function openUnified(c, uid, revoking = false) {
+  try {
+    if (c.version !== 1 || c.role !== 'source' || (c.disabled && !revoking)) throw Error();
+    const grant = unseal(c.secret, unifiedContext(uid, c.account));
+    if (!grant.refresh_token) throw Error();
+    return grant;
+  } catch {
+    throw Error('Reconnect Google Calendar to verify this connection.');
+  }
+}
+export function unifiedConnection(uid, account, token, previous) {
+  const context = unifiedContext(uid, account);
+  if (previous?.disabled && (!token || openUnified(previous, uid, true).refresh_token === token))
+    throw Error('New consent required');
+  if (!token) {
+    if (!previous) throw Error('Refresh grant missing');
+    openUnified(previous, uid);
+    return previous;
+  }
+  return {
+    role: 'source',
+    version: 1,
+    account,
+    connectedAt: new Date().toISOString(),
+    secret: seal({ refresh_token: token }, context),
+  };
+}
 export function clientFor(state, role, userId, origin) {
   const c = state.connections.find((x) => x.role === role);
   if (!c)
@@ -129,6 +207,15 @@ export function clientFor(state, role, userId, origin) {
         ? 'Reconnect Google Calendar to read assignments.'
         : 'Connect your ' + role + ' Google account first',
     );
+  if (unifiedMode()) {
+    if (role !== 'source') throw Error('Source access is read-only');
+    const grant = openUnified(c, userId);
+    const client = oauth('unified', origin);
+    client.setCredentials({ refresh_token: grant.refresh_token });
+    const reader = Object.freeze({ request: client.request });
+    sourceClients.add(reader);
+    return reader;
+  }
   const client = oauth(role, origin),
     grant = unseal(c.secret, userId + ':' + role);
   if (
@@ -191,11 +278,14 @@ export async function revokeGrant(connection, uid, store) {
   const clientId = process.env['GOOGLE_' + role.toUpperCase() + '_ID'];
   let grant;
   try {
-    grant = unseal(secret, uid + ':' + role);
+    grant = unifiedMode() ? openUnified(connection, uid, true) : unseal(secret, uid + ':' + role);
   } catch {
     throw Error('Could not revoke calendar access.');
   }
-  if (!clientId || grant.clientId !== clientId || grant.account !== account || !grant.refresh_token)
+  if (
+    !unifiedMode() &&
+    (!clientId || grant.clientId !== clientId || grant.account !== account || !grant.refresh_token)
+  )
     throw Error('Reconnect Google Calendar before revoking this older connection.');
   if (await store.sharesGrant(uid, role, account))
     throw Error(

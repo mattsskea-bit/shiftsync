@@ -17,25 +17,30 @@ import {
 } from '../shared/engine.js';
 import * as google from './google.js';
 import { capabilities, deliver, validSubscription } from './notifications.js';
-import { validateConfig, loginAllowed } from './config.js';
-import { connectMongo, createMongoStore } from './store.js';
+import { validateConfig, loginAllowed, oauthBinding } from './config.js';
+import { connectMongo, createMongoStore, oauthLifetimeMs } from './store.js';
 const { demo, port, origin, roles } = validateConfig();
 // Task 004A authorises the destination account only. Keep existing exports dormant.
 const destinationWritesEnabled = false;
 const mongo = demo ? null : await connectMongo(process.env.MONGO_URI),
   db = mongo?.db(),
   store = db ? await createMongoStore(db) : null;
+const binding = oauthBinding();
+const unified = !!binding;
 const mem = new Map(),
   sessionMem = new Map();
-const states = store?.states,
-  sessions = store?.sessions,
+const sessions = store?.sessions,
   registry = store?.registry;
-const getState = async (uid) => (store ? store.getState(uid) : mem.get(uid));
+const requestState = (req) =>
+  store ? store.getState(req.session.uid, req.session.sessionGeneration) : mem.get(req.session.uid);
 const setState = async (uid, state) => (store ? store.setState(uid, state) : mem.set(uid, state));
 const getSession = async (key) => (store ? store.getSession(key) : sessionMem.get(key));
 const setSession = async (key, s) => (store ? store.setSession(key, s) : sessionMem.set(key, s));
 const deleteSession = async (key) => (store ? store.deleteSession(key) : sessionMem.delete(key));
-const hash = (s) => createHash('sha256').update(s).digest('hex');
+const hash = (s) =>
+  createHash('sha256')
+    .update(binding ? binding + ':' + s : s)
+    .digest('hex');
 const app = express();
 app.disable('x-powered-by');
 app.use(
@@ -108,7 +113,8 @@ function exclusive(fn) {
 }
 const mutate = (fn) => async (req, res) =>
   exclusive(async () => {
-    const state = await getState(req.session.uid);
+    if (!demo && !(await getSession(req.sessionKey))) return res.sendStatus(401);
+    const state = await requestState(req);
     if (!state) return res.status(404).json({ error: 'Workspace not found' });
     const result = await fn(state, req);
     await setState(req.session.uid, state);
@@ -116,9 +122,12 @@ const mutate = (fn) => async (req, res) =>
   });
 const safe = (s) => {
   const { subscription, email, ...rest } = s;
+  delete rest.oauthBinding;
   return {
     ...rest,
-    connections: s.connections.map(({ role, connectedAt }) => ({ role, connectedAt })),
+    connections: s.connections
+      .filter((c) => !c.disabled)
+      .map(({ role, connectedAt }) => ({ role, connectedAt })),
   };
 };
 app.get('/api/me', (req, res) =>
@@ -131,7 +140,7 @@ app.get('/api/me', (req, res) =>
   }),
 );
 app.get('/api/state', requireUser, async (req, res) => {
-  const s = await getState(req.session.uid);
+  const s = await requestState(req);
   if (!s) return res.status(401).json({ error: 'Workspace not found. Sign in again.' });
   res.json(safe(s));
 });
@@ -143,34 +152,44 @@ app.use('/auth', (req, res, next) => {
 app.get('/auth/:role', async (req, res) => {
   const role = req.params.role;
   if (demo) return res.redirect('/');
-  if (!google.roleScopes(role) || (role !== 'login' && !req.session.uid))
+  if (
+    !Object.hasOwn(roles, role) ||
+    !google.roleScopes(role) ||
+    (role !== 'login' && !req.session.uid)
+  )
     return res.sendStatus(403);
   if (!roles[role]) return res.redirect('/?auth=not-configured');
-  const client = google.oauth(role, origin),
+  const grantRole = unified ? 'unified' : role;
+  const client = google.oauth(grantRole, origin),
     pkce = await client.generateCodeVerifierAsync(),
     state = randomBytes(32).toString('base64url'),
     nonce = randomBytes(32).toString('base64url');
   req.session.oauth = {
-    role,
+    role: unified ? 'login' : role,
+    reconnect: unified && role === 'source',
     state,
     nonce,
     verifier: pkce.codeVerifier,
-    expires: Date.now() + 600000,
+    expires: Date.now() + oauthLifetimeMs,
     uid: req.session.uid || null,
   };
-  if (role === 'source')
+  if (role === 'source' || (unified && req.session.uid))
     req.session.oauth.sourceRevision = await store.sourceRevision(req.session.uid);
-  await setSession(req.sessionKey, req.session);
+  if (!(await store.beginOAuth(req.sessionKey, req.session.uid, req.session.oauth)))
+    return res.sendStatus(403);
   const hint =
-    role === 'source' && req.query.account === 'current'
-      ? (await getState(req.session.uid))?.email
-      : null;
+    role === 'source' && req.query.account === 'current' ? (await requestState(req))?.email : null;
   res.redirect(
     client.generateAuthUrl({
-      access_type: role === 'login' ? 'online' : 'offline',
-      prompt: role === 'login' ? 'select_account' : hint ? 'consent' : 'consent select_account',
+      access_type: !unified && role === 'login' ? 'online' : 'offline',
+      prompt:
+        role === 'login' && !(unified && req.query.consent === 'retry')
+          ? 'select_account'
+          : hint
+            ? 'consent'
+            : 'consent select_account',
       ...(hint ? { login_hint: hint } : {}),
-      scope: google.roleScopes(role),
+      scope: google.roleScopes(grantRole),
       state,
       nonce,
       code_challenge: pkce.codeChallenge,
@@ -182,7 +201,8 @@ app.get('/auth/:role', async (req, res) => {
 app.get('/auth/:role/callback', async (req, res) => {
   if (demo) return res.sendStatus(403);
   const role = req.params.role;
-  if (!roles[role] || !google.roleScopes(role)) return res.sendStatus(403);
+  if ((unified && role !== 'login') || !roles[role] || !google.roleScopes(role))
+    return res.sendStatus(403);
   // Atomically consume the server-side transaction to prevent a replay or account-linking race.
   const o = await store.consumeOAuth(req.sessionKey, role, req.query.state);
   const failure = (reason) =>
@@ -192,45 +212,78 @@ app.get('/auth/:role/callback', async (req, res) => {
     return failure(req.query.error === 'access_denied' ? 'denied' : 'connection-failed');
   if (typeof req.query.code !== 'string' || !req.query.code) return failure('invalid-state');
   try {
-    const client = google.oauth(role, origin),
+    const grantRole = unified ? 'unified' : role;
+    const client = google.oauth(grantRole, origin),
       { tokens } = await client.getToken({ code: req.query.code, codeVerifier: o.verifier });
     try {
-      google.validateGrant(role, tokens.scope);
+      google.validateGrant(grantRole, tokens.scope);
     } catch {
       return failure(role === 'destination' ? 'permissions' : 'connection-failed');
     }
     const ticket = await client.verifyIdToken({
       idToken: tokens.id_token,
-      audience: process.env['GOOGLE_' + role.toUpperCase() + '_ID'],
+      audience: process.env['GOOGLE_' + grantRole.toUpperCase() + '_ID'],
     });
     const identity = ticket.getPayload(),
       sub = identity?.sub;
-    if (!sub || identity.nonce !== o.nonce) throw Error('Identity validation failed');
+    if (typeof sub !== 'string' || !sub || identity.nonce !== o.nonce)
+      throw Error('Identity validation failed');
     if (role === 'login') {
       if (!loginAllowed(identity)) return res.redirect('/?auth=not-invited');
       const uid = 'google:' + sub;
-      const signup = await exclusive(async () => {
-        const existing = await getState(uid),
+      const outcome = await exclusive(async () => {
+        const existing = await store.getState(uid),
           workspace = existing || empty();
+        if (!(await getSession(req.sessionKey))) throw Error('Invalid session');
+        if (unified) {
+          if (
+            (o.uid &&
+              (uid !== o.uid ||
+                !existing ||
+                o.sourceRevision !== (await store.sourceRevision(uid)))) ||
+            (existing && existing.oauthBinding !== binding)
+          )
+            throw Error('Invalid workspace');
+          workspace.oauthBinding = binding;
+          const previous = workspace.connections.find((c) => c.role === 'source');
+          const disabled = workspace.calendarReauthorisationRequired || previous?.disabled;
+          // An ordinary login may restore local account access, never a disabled grant.
+          if (disabled && !o.reconnect) {
+            workspace.calendarReauthorisationRequired = true;
+          } else {
+            if (disabled && (!o.uid || !tokens.refresh_token)) throw Error('New consent required');
+            workspace.connections = [
+              google.unifiedConnection(uid, sub, tokens.refresh_token, previous),
+            ];
+            delete workspace.calendarReauthorisationRequired;
+          }
+        }
         workspace.email = identity.email;
-        await setState(uid, workspace);
-        return !existing;
+        const sessionGeneration = await store.saveOAuth(uid, workspace, o, !existing);
+        await deleteSession(req.sessionKey);
+        const token = randomBytes(32).toString('base64url');
+        await setSession(hash(token), {
+          uid,
+          sessionGeneration,
+          expires: new Date(Date.now() + 86400000),
+        });
+        res.cookie('ss_session', token, {
+          httpOnly: true,
+          sameSite: 'lax',
+          secure: origin.startsWith('https:'),
+          maxAge: 86400000,
+          path: '/',
+        });
+        if (unified && workspace.calendarReauthorisationRequired) return 'reauthorisation-required';
+        if (unified && o.uid) return 'source-connected';
+        return existing ? 'login-connected' : 'signup-connected';
       });
-      await deleteSession(req.sessionKey);
-      const token = randomBytes(32).toString('base64url');
-      await setSession(hash(token), { uid, expires: new Date(Date.now() + 86400000) });
-      res.cookie('ss_session', token, {
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: origin.startsWith('https:'),
-        maxAge: 86400000,
-        path: '/',
-      });
-      return res.redirect(signup ? '/?auth=signup-connected' : '/?auth=login-connected');
+      return res.redirect('/?auth=' + outcome);
     }
     if (!tokens.refresh_token || !req.session.uid) throw Error('Refresh grant missing');
     await exclusive(async () => {
-      const s = await getState(req.session.uid);
+      if (!(await getSession(req.sessionKey))) throw Error('Invalid session');
+      const s = await requestState(req);
       if (!s) throw Error('Workspace unavailable');
       if (role === 'source' && o.sourceRevision !== (await store.sourceRevision(req.session.uid)))
         throw Error('Calendar connection changed');
@@ -251,7 +304,7 @@ app.get('/auth/:role/callback', async (req, res) => {
           await refreshBusy(s, req.session.uid);
         } catch {}
       }
-      await setState(req.session.uid, s);
+      await store.saveOAuth(req.session.uid, s, o, false);
     });
     return res.redirect('/?auth=' + role + '-connected');
   } catch {
@@ -278,22 +331,62 @@ app.delete('/api/connections/source/local', requireUser, async (req, res) =>
   exclusive(async () => {
     if (demo)
       return res.status(400).json({ error: 'Calendar access is unavailable in demo mode.' });
-    if (!(await store.disconnectSource(req.session.uid)))
+    if (!(await getSession(req.sessionKey))) return res.sendStatus(401);
+    if (!(await store.disconnectSource(req.session.uid, req.session.sessionGeneration)))
       return res.status(409).json({ error: 'This workspace is already disconnected.' });
+    await sessions.deleteMany({ uid: req.session.uid });
+    res.clearCookie('ss_session', { path: '/' });
     res.json({ disconnected: true, revoked: false });
   }),
 );
-app.delete(
-  '/api/connections/source',
-  requireUser,
-  mutate(async (s, req) => {
+app.delete('/api/connections/source', requireUser, async (req, res) =>
+  exclusive(async () => {
     if (demo) throw Error('Calendar access is unavailable in demo mode.');
-    await google.revokeSource(s, req.session.uid, store);
+    const uid = req.session.uid;
+    if (!(await getSession(req.sessionKey))) return res.sendStatus(401);
+    const s = await requestState(req);
+    const source = s?.connections.find((c) => c.role === 'source');
+    if (!source) throw Error('No calendar connection to revoke.');
+    if (!unified) {
+      await google.revokeSource(s, uid, store);
+      await store.invalidateSource(uid, s);
+      await sessions.deleteMany({ uid });
+      res.clearCookie('ss_session', { path: '/' });
+      return res.json({ ok: true });
+    }
+    // Fail closed before calling Google. Retain the encrypted grant only for
+    // revocation retry or deletion. The response requires no subsequent session.
+    source.disabled = true;
+    s.calendarReauthorisationRequired = true;
+    await store.invalidateSource(uid, s);
+    await sessions.deleteMany({ uid });
+    res.clearCookie('ss_session', { path: '/' });
+    let confirmed = false;
+    try {
+      await google.revokeSource(s, uid, store);
+      confirmed = true;
+      delete s.calendarReauthorisationRequired;
+    } catch {
+      // Google may have processed a request even when its response was lost.
+    }
+    // Also reject transactions initiated while the provider request was pending.
+    await store.invalidateSource(uid, s);
+    if (!confirmed)
+      return res.status(502).json({
+        ok: false,
+        code: 'revocation_incomplete',
+        revocationConfirmed: false,
+        signedOut: true,
+        syncDisabled: true,
+        error:
+          'Sync is off and you are signed out. Google access removal could not be confirmed. Check your Google Account permissions.',
+      });
+    return res.json({ ok: true, revocationConfirmed: true, signedOut: true, syncDisabled: true });
   }),
 );
 app.get('/api/calendars', requireUser, async (req, res) => {
   if (demo) return res.json([]);
-  const s = await getState(req.session.uid);
+  const s = await requestState(req);
   res.json(await google.listCalendars(google.clientFor(s, 'source', req.session.uid, origin)));
 });
 const calendarRegistryKey = (calendar) =>
@@ -314,7 +407,7 @@ async function registerRole(calendar, role) {
 app.post('/api/connections/destination/check', requireUser, async (req, res) => {
   if (demo || !roles.destination)
     return res.status(400).json({ error: 'Destination access is unavailable.' });
-  const state = await getState(req.session.uid);
+  const state = await requestState(req);
   if (!state) return res.sendStatus(404);
   res.json({ status: await google.checkDestination(state, req.session.uid, origin) });
 });
@@ -343,6 +436,10 @@ async function sync(s, p, uid, simulate = false, unavailable = new Set()) {
     try {
       await refreshBusy(s, uid);
     } catch {}
+  if (!demo && unified) {
+    const registered = await registry.findOne({ _id: calendarRegistryKey(p.sourceId) });
+    if (registered?.role !== 'source') throw Error('Calendar role could not be verified.');
+  }
   const raw = demo
     ? demoRaw(p, simulate || p.sourceId === 'demo-work' ? 1 : 0)
     : await google.readSource(
@@ -399,7 +496,11 @@ app.post(
     if (input.destinationId) google.assertWrite(s, input.destinationId, [sourceId]);
     if (!demo) {
       const c = google.clientFor(s, 'source', req.session.uid, origin);
-      await google.readSource(c, { sourceId, range: input.range });
+      if (unified) {
+        const calendars = await google.listCalendars(c);
+        if (!calendars.some((x) => x.id === sourceId))
+          throw Error('Choose an accessible calendar.');
+      } else await google.readSource(c, { sourceId, range: input.range });
       await registerRole(sourceId, 'source');
     }
     const { source, ...fields } = input,
@@ -591,15 +692,18 @@ app.delete(
   }),
 );
 app.get('/api/export', requireUser, async (req, res) => {
-  const s = await getState(req.session.uid);
+  const s = await requestState(req);
   res.attachment('shiftsync-data.json').json({ ...safe(s), email: s.email || undefined });
 });
 app.delete('/api/account', requireUser, async (req, res) =>
   exclusive(async () => {
     const uid = req.session.uid;
+    if (!demo && !(await getSession(req.sessionKey))) return res.sendStatus(401);
     let revocationIncomplete = false;
     if (db) {
-      const s = await getState(uid);
+      const s = await requestState(req);
+      if (unified && s?.calendarReauthorisationRequired && !s.connections.length)
+        revocationIncomplete = true;
       for (const c of s?.connections || []) {
         try {
           await google.revokeGrant(c, uid, store);
@@ -607,7 +711,7 @@ app.delete('/api/account', requireUser, async (req, res) =>
           revocationIncomplete = true;
         }
       }
-      await states.deleteOne({ _id: uid });
+      await store.eraseWorkspace(uid, req.session.sessionGeneration);
       await sessions.deleteMany({ uid });
     } else {
       mem.delete(uid);
@@ -621,6 +725,7 @@ app.use(express.static(path.resolve(path.dirname(fileURLToPath(import.meta.url))
 app.get('/', (req, res) => res.status(503).send('Run npm run build or npm run dev.'));
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
+  if (err.code === 'STALE_SESSION') return res.status(401).json({ error: 'Sign in again.' });
   const message =
     err instanceof z.ZodError
       ? 'Please check the provided values.'
@@ -635,12 +740,12 @@ if (!demo)
   setInterval(
     () =>
       exclusive(async () => {
-        for await (const w of states.find({})) {
+        for await (const w of store.scheduledWorkspaces()) {
           const s = w.state;
           try {
             await refreshBusy(s, w._id);
           } catch {}
-          if (s.connections.some((c) => c.role === 'source'))
+          if (s.connections.some((c) => c.role === 'source' && !c.disabled))
             for (const p of s.profiles.filter((p) => p.enabled)) {
               if (Date.now() - Date.parse(p.lastSync || 0) < 3600000) continue;
               try {
