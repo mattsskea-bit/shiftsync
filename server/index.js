@@ -20,6 +20,8 @@ import { capabilities, deliver, validSubscription } from './notifications.js';
 import { validateConfig, loginAllowed } from './config.js';
 import { connectMongo, createMongoStore } from './store.js';
 const { demo, port, origin, roles } = validateConfig();
+// Task 004A authorises the destination account only. Keep existing exports dormant.
+const destinationWritesEnabled = false;
 const mongo = demo ? null : await connectMongo(process.env.MONGO_URI),
   db = mongo?.db(),
   store = db ? await createMongoStore(db) : null;
@@ -114,7 +116,10 @@ const mutate = (fn) => async (req, res) =>
   });
 const safe = (s) => {
   const { subscription, email, ...rest } = s;
-  return { ...rest, connections: s.connections.map(({ secret, ...c }) => c) };
+  return {
+    ...rest,
+    connections: s.connections.map(({ role, connectedAt }) => ({ role, connectedAt })),
+  };
 };
 app.get('/api/me', (req, res) =>
   res.json({
@@ -180,13 +185,20 @@ app.get('/auth/:role/callback', async (req, res) => {
   if (!roles[role] || !google.roleScopes(role)) return res.sendStatus(403);
   // Atomically consume the server-side transaction to prevent a replay or account-linking race.
   const o = await store.consumeOAuth(req.sessionKey, role, req.query.state);
-  if (!o || o.uid !== (req.session.uid || null)) return res.redirect('/?auth=invalid-state');
-  if (req.query.error) return res.redirect('/?auth=denied');
-  if (typeof req.query.code !== 'string') return res.redirect('/?auth=invalid-state');
+  const failure = (reason) =>
+    res.redirect('/?auth=' + (role === 'destination' ? 'destination-' : '') + reason);
+  if (!o || o.uid !== (req.session.uid || null)) return failure('invalid-state');
+  if (req.query.error)
+    return failure(req.query.error === 'access_denied' ? 'denied' : 'connection-failed');
+  if (typeof req.query.code !== 'string' || !req.query.code) return failure('invalid-state');
   try {
     const client = google.oauth(role, origin),
       { tokens } = await client.getToken({ code: req.query.code, codeVerifier: o.verifier });
-    google.validateGrant(role, tokens.scope);
+    try {
+      google.validateGrant(role, tokens.scope);
+    } catch {
+      return failure(role === 'destination' ? 'permissions' : 'connection-failed');
+    }
     const ticket = await client.verifyIdToken({
       idToken: tokens.id_token,
       audience: process.env['GOOGLE_' + role.toUpperCase() + '_ID'],
@@ -243,7 +255,7 @@ app.get('/auth/:role/callback', async (req, res) => {
     });
     return res.redirect('/?auth=' + role + '-connected');
   } catch {
-    res.redirect('/?auth=connection-failed');
+    return failure('connection-failed');
   }
 });
 app.post('/api/logout', async (req, res) => {
@@ -258,7 +270,7 @@ const profiles = z.object({
   color: z.enum(['violet', 'teal', 'amber', 'blue', 'pink']),
   range: z.number().int().min(14).max(90),
   conflictPolicy: z.enum(['notify', 'hold']),
-  destinationId: z.string().max(512).default(''),
+  destinationId: z.literal('').default(''),
   copyDetails: z.boolean().default(false),
   searchDescription: z.boolean().default(false),
 });
@@ -299,11 +311,18 @@ async function registerRole(calendar, role) {
     if (existing.role !== role) throw Error('Calendar already registered with a conflicting role');
   }
 }
+app.post('/api/connections/destination/check', requireUser, async (req, res) => {
+  if (demo || !roles.destination)
+    return res.status(400).json({ error: 'Destination access is unavailable.' });
+  const state = await getState(req.session.uid);
+  if (!state) return res.sendStatus(404);
+  res.json({ status: await google.checkDestination(state, req.session.uid, origin) });
+});
 app.post(
   '/api/destinations',
   requireUser,
   mutate(async (s, req) => {
-    if (demo) throw Error('Demo cannot create real calendars');
+    if (demo || !destinationWritesEnabled) throw Error('Calendar creation is not available yet.');
     const destination = await google.createDestination(
       google.clientFor(s, 'destination', req.session.uid, origin),
     );
@@ -341,7 +360,7 @@ async function sync(s, p, uid, simulate = false, unavailable = new Set()) {
   return run;
 }
 async function flushExports(s, uid) {
-  if (demo) return;
+  if (demo || !destinationWritesEnabled) return;
   for (const e of s.events.filter((e) => ['waiting', 'remove'].includes(e.exportStatus))) {
     const p = s.profiles.find((p) => p.id === e.profileId);
     if (!p?.destinationId) continue;

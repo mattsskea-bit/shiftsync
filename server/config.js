@@ -56,7 +56,8 @@ export function validateConfig(env = process.env) {
     }
     if (new Set(ids).size !== ids.length)
       throw Error('Use separate Google OAuth clients for each role');
-    validateProjects(env);
+    // Destination consent is available only after every configured project is verified.
+    validateProjects(env, Boolean(env.GOOGLE_DESTINATION_ID));
     if (u.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(u.hostname))
       throw Error('Non-loopback live OAuth requires HTTPS');
     if (

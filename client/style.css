@@ -1087,6 +1087,14 @@ input[type='checkbox'] {
 .settings-grid .button {
   margin: 12px 6px 0 0;
 }
+.destination-access {
+  border-bottom: 1px solid var(--border);
+  padding: 14px 0;
+  line-height: 1.5;
+}
+.destination-access .button {
+  margin: 0;
+}
 .status {
   color: var(--green);
   font-size: 12px;

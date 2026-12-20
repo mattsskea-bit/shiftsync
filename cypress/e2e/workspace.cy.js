@@ -1,12 +1,12 @@
 describe('Source onboarding with synthetic workspace data', () => {
-  function open(auth, connected = false) {
+  function open(auth, connected = false, destination = false) {
     cy.request('/api/me').its('body.demo').should('equal', true);
     cy.request('/api/state').then(({ body }) => {
       cy.intercept('GET', '/api/me', {
         body: {
           authenticated: true,
           demo: false,
-          connectionsConfigured: { source: true },
+          connectionsConfigured: { source: true, destination: true },
           notifications: {},
         },
       });
@@ -15,12 +15,41 @@ describe('Source onboarding with synthetic workspace data', () => {
           ...body,
           profiles: [],
           events: [],
-          connections: connected ? [{ role: 'source' }] : [],
+          connections: [
+            ...(connected ? [{ role: 'source' }] : []),
+            ...(destination ? [{ role: 'destination' }] : []),
+          ],
         },
       });
       cy.visit('/?auth=' + auth);
     });
   }
+  it('explains destination access on mobile and permits retry after declined consent', () => {
+    cy.viewport(320, 740);
+    open('destination-denied', true);
+    cy.contains('[role=alert]', 'declined destination access').should('be.visible');
+    cy.contains('Connecting creates no calendar').should('be.visible');
+    cy.contains('a', 'Connect destination account')
+      .should('have.attr', 'href', '/auth/destination')
+      .and('have.attr', 'aria-describedby', 'destination-explanation');
+    cy.contains('Create work calendar').should('not.exist');
+    cy.document().then((doc) => expect(doc.documentElement.scrollWidth).to.be.lte(320));
+  });
+  it('allows checking and reconnecting expired destination access without creating a calendar', () => {
+    cy.intercept('POST', '/api/connections/destination/check', {
+      body: { status: 'reconnect' },
+    }).as('destinationCheck');
+    open('destination-connected', true, true);
+    cy.contains('button', 'Check destination access').click();
+    cy.wait('@destinationCheck').its('request.headers.x-shiftsync').should('equal', '1');
+    cy.contains('[role=status]', 'Access has expired').should('be.visible');
+    cy.contains('a', 'Reconnect destination account').should(
+      'have.attr',
+      'href',
+      '/auth/destination',
+    );
+    cy.contains('Create work calendar').should('not.exist');
+  });
   for (const width of [1440, 320])
     it('signs out from the header at ' + width + 'px', () => {
       cy.viewport(width, 800);

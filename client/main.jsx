@@ -119,6 +119,62 @@ function Dialog({ title, subtitle, onClose, children, wide = false, describedBy 
     </dialog>
   );
 }
+function DestinationConnection({ configured, connected }) {
+  const [status, setStatus] = useState('');
+  const messages = {
+    checking: 'Checking Google access…',
+    verified: 'Google confirmed access. No calendars or events were changed.',
+    reconnect: 'Access has expired or is no longer available. Reconnect your destination account.',
+    permissions:
+      'The permissions do not match. Review ShiftSync access in your Google Account before reconnecting.',
+    unavailable: 'Google access could not be checked. Try again later.',
+  };
+  async function check() {
+    setStatus('checking');
+    try {
+      const result = await api('/connections/destination/check', 'POST');
+      setStatus(result.status);
+    } catch {
+      setStatus('unavailable');
+    }
+  }
+  return (
+    <section aria-labelledby="destination-heading" className="destination-access">
+      <h3 id="destination-heading">Destination connection</h3>
+      <p className="muted" id="destination-explanation">
+        Choose the Google account where you want your shifts to appear. Google will ask to identify
+        your account and allow ShiftSync to create secondary calendars and manage events only on
+        calendars it creates. Connecting creates no calendar and copies no events. Your shared
+        calendars stay read-only.
+      </p>
+      {!configured ? (
+        <p>Destination access is unavailable in this environment.</p>
+      ) : (
+        <>
+          <p role="status">
+            {messages[status] ||
+              (connected ? 'Destination account saved.' : 'No destination connected.')}
+          </p>
+          <div className="source-options">
+            <a
+              className="button primary"
+              href="/auth/destination"
+              aria-describedby="destination-explanation"
+            >
+              {connected ? 'Reconnect destination account' : 'Connect destination account'}{' '}
+              <ArrowRight size={16} aria-hidden="true" />
+            </a>
+            {connected && (
+              <button className="button secondary" disabled={status === 'checking'} onClick={check}>
+                Check destination access
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
 function App() {
   const calendarHeading = useRef(null);
   const workspaceRevision = useRef(0);
@@ -156,6 +212,14 @@ function App() {
     const result = new URLSearchParams(location.search).get('auth');
     if (result) {
       const errors = {
+        'destination-denied':
+          'You declined destination access. Your existing connections are unchanged.',
+        'destination-invalid-state':
+          'This destination request expired or could not be verified. Start again from Settings.',
+        'destination-permissions':
+          'Google returned different permissions than requested. Review ShiftSync access in your Google Account before trying again.',
+        'destination-connection-failed':
+          'Could not save destination access. Try again with the intended Google account.',
         'revocation-incomplete':
           'Your workspace was deleted. Google access removal could not be confirmed. Review connected apps in your Google Account.',
         'not-configured': 'Google access is unavailable right now.',
@@ -164,11 +228,16 @@ function App() {
         'not-invited': 'This Google account is not permitted to use this workspace.',
         'connection-failed': 'Google could not confirm access. Please try again.',
       };
-      if (errors[result]) setError(errors[result]);
+      if (result.startsWith('destination-')) setPage('settings');
+      if (Object.hasOwn(errors, result)) setError(errors[result]);
       else if (result === 'signup-connected') setModal({ type: 'sync' });
       else if (result === 'source-connected') setToast('Read-only calendar access connected');
       else if (['busy-connected', 'destination-connected'].includes(result)) {
-        setToast('Google connection saved');
+        setToast(
+          result === 'destination-connected'
+            ? 'Destination authorised. No calendars or events changed.'
+            : 'Google connection saved',
+        );
         setPage('settings');
       }
       const u = new URL(location.href);
@@ -1006,49 +1075,37 @@ function App() {
                   <h2>
                     <Link2 size={19} /> Google connections
                   </h2>
-                  <p className="muted">Exports use a separate calendar created by ShiftSync.</p>
-                  {['busy', 'destination'].map((role) => (
-                    <div className="setting" key={role}>
-                      <div>
-                        <strong>
-                          {role === 'busy'
-                            ? 'Private appointments · Busy only'
-                            : 'Destination connection'}
-                        </strong>
-                        <small>
-                          {data.connections.some((c) => c.role === role)
-                            ? 'Connected'
-                            : me.demo
-                              ? 'Not connected in demo'
-                              : !me.connectionsConfigured?.[role]
-                                ? 'Not configured'
-                                : 'Not connected'}
-                        </small>
-                      </div>
-                      {me.demo ? (
-                        <button className="button secondary" disabled>
-                          Demo only
-                        </button>
-                      ) : !me.connectionsConfigured?.[role] ? (
-                        <button className="button secondary" disabled>
-                          Unavailable
-                        </button>
-                      ) : (
-                        <a className="button secondary" href={'/auth/' + role}>
-                          {data.connections.some((c) => c.role === role) ? 'Reconnect' : 'Connect'}
-                        </a>
-                      )}
+                  <DestinationConnection
+                    configured={!me.demo && me.connectionsConfigured?.destination}
+                    connected={data.connections.some((c) => c.role === 'destination')}
+                  />
+                  <div className="setting">
+                    <div>
+                      <strong>Private appointments · Busy only</strong>
+                      <small>
+                        {data.connections.some((c) => c.role === 'busy')
+                          ? 'Connected'
+                          : me.demo
+                            ? 'Not connected in demo'
+                            : !me.connectionsConfigured?.busy
+                              ? 'Not configured'
+                              : 'Not connected'}
+                      </small>
                     </div>
-                  ))}
-                  {!me.demo && (
-                    <button
-                      className="button primary"
-                      disabled={busy || !data.connections.some((c) => c.role === 'destination')}
-                      onClick={() => exec('/destinations', 'POST', {}, 'Destination created')}
-                    >
-                      Create work calendar
-                    </button>
-                  )}
+                    {me.demo ? (
+                      <button className="button secondary" disabled>
+                        Demo only
+                      </button>
+                    ) : !me.connectionsConfigured?.busy ? (
+                      <button className="button secondary" disabled>
+                        Unavailable
+                      </button>
+                    ) : (
+                      <a className="button secondary" href="/auth/busy">
+                        {data.connections.some((c) => c.role === 'busy') ? 'Reconnect' : 'Connect'}
+                      </a>
+                    )}
+                  </div>
                 </section>
                 <section className="panel">
                   <h2>
@@ -1705,7 +1762,6 @@ function SyncModal({ onClose, data, demo, action, onCreated }) {
     [source, setSource] = useState(''),
     [identifiers, setIdentifiers] = useState([]),
     [input, setInput] = useState(''),
-    [dest, setDest] = useState(''),
     [color, setColor] = useState('violet'),
     [range, setRange] = useState(30),
     [policy, setPolicy] = useState('notify'),
@@ -1774,7 +1830,7 @@ function SyncModal({ onClose, data, demo, action, onCreated }) {
                 color,
                 range,
                 conflictPolicy: policy,
-                destinationId: dest,
+                destinationId: '',
                 copyDetails: copy,
                 searchDescription: false,
               },
@@ -1942,17 +1998,7 @@ function SyncModal({ onClose, data, demo, action, onCreated }) {
         )}
         {step === 3 && (
           <div className="form-fields">
-            <label>
-              Destination calendar
-              <select value={dest} onChange={(e) => setDest(e.target.value)}>
-                <option value="">Master calendar only</option>
-                {data.destinations.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <p>Assignments will appear in your ShiftSync master calendar only.</p>
             <label>
               When assignments overlap
               <select value={policy} onChange={(e) => setPolicy(e.target.value)}>

@@ -12,6 +12,7 @@ import { revokeSource, sealGrant } from '../server/google.js';
 import {
   roleScopes,
   validateGrant,
+  checkDestination,
   readSource,
   readBusy,
   listCalendars,
@@ -184,6 +185,10 @@ const projects = Object.fromEntries(
   }),
 );
 test('all configured roles require separate projects and matching operator verification', () => {
+  assert.throws(
+    () => validateConfig({ ...live, ...projects, GOOGLE_DESTINATION_PROJECT_NUMBER: '' }),
+    /Verify/,
+  );
   assert.equal(validateConfig({ ...live, ...projects }).demo, false);
   assert.throws(
     () =>
@@ -207,6 +212,67 @@ test('all configured roles require separate projects and matching operator verif
     () => validateProjects({ ...projects, GOOGLE_DESTINATION_PROJECT_NUMBER: '' }, true),
     /Verify/,
   );
+});
+test('destination requests exactly identity and app-created calendar access', () => {
+  const minimum = ['openid', 'https://www.googleapis.com/auth/calendar.app.created'];
+  assert.deepEqual(roleScopes('destination'), minimum);
+  for (const forbidden of [
+    'calendar',
+    'calendar.events',
+    'calendar.events.owned',
+    'calendar.acls',
+    'calendar.readonly',
+  ]) {
+    assert.throws(
+      () =>
+        validateGrant(
+          'destination',
+          minimum.join(' ') + ' https://www.googleapis.com/auth/' + forbidden,
+        ),
+      /Unexpected/,
+    );
+  }
+  for (const incomplete of [...minimum, undefined, ''])
+    assert.throws(() => validateGrant('destination', incomplete));
+});
+test('destination verification uses only tenant-bound OAuth credentials and never calls Calendar', async (t) => {
+  let calendarCalls = 0,
+    refreshes = 0;
+  mockSource(t, async () => {
+    calendarCalls++;
+    throw Error('Unexpected Calendar call');
+  });
+  const role = 'destination',
+    account = 'fictional';
+  const secret = sealGrant('tenant', role, account, 'fictional-refresh');
+  const state = { connections: [{ role, account, secret }] };
+  const original = structuredClone(state);
+  const check = (uid = 'tenant') => checkDestination(state, uid, live.APP_ORIGIN);
+  let scope = roleScopes(role).join(' '),
+    error;
+  t.mock.method(OAuth2Client.prototype, 'refreshAccessToken', async function () {
+    refreshes++;
+    assert.equal(this.credentials.refresh_token, 'fictional-refresh');
+    if (error) throw error;
+    return { credentials: { access_token: 'fictional-access', scope } };
+  });
+  t.mock.method(OAuth2Client.prototype, 'getTokenInfo', async () => ({ scopes: roleScopes(role) }));
+  assert.equal(await check('another'), 'reconnect');
+  state.connections[0].secret = sealGrant('tenant', 'source', account, 'synthetic');
+  assert.equal(await check(), 'reconnect');
+  state.connections[0].secret = secret;
+  assert.equal(refreshes, 0);
+  assert.equal(await check(), 'verified');
+  scope += ' https://www.googleapis.com/auth/calendar';
+  assert.equal(await check(), 'permissions');
+  scope = undefined;
+  assert.equal(await check(), 'verified');
+  error = { response: { status: 400, data: { error: 'invalid_grant' } } };
+  assert.equal(await check(), 'reconnect');
+  error = Error('private provider details');
+  assert.equal(await check(), 'unavailable');
+  assert.equal(calendarCalls, 0);
+  assert.deepEqual(state, original);
 });
 function mockSource(t, send) {
   const env = { ...projects, TOKEN_KEY: live.TOKEN_KEY, DEMO_MODE: 'false' };

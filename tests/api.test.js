@@ -38,6 +38,9 @@ test('Express demo: tenant isolation, CSRF, imports, approvals and local notes',
   };
   let { data: s } = await req(a, '/state');
   assert.equal(s.events.length, 11);
+  assert.equal((await req(a, '/connections/destination/check', 'POST', {}, false)).status, 403);
+  assert.equal((await req(a, '/connections/destination/check', 'POST', {})).status, 400);
+  assert.equal((await req(a, '/destinations', 'POST', {})).status, 400);
   assert.equal((await req(a, '/connections/source', 'DELETE', undefined, false)).status, 403);
   assert.equal((await req(a, '/connections/source', 'DELETE')).status, 400);
   assert.equal((await req(a, '/connections/source/local', 'DELETE', undefined, false)).status, 403);

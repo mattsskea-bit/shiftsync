@@ -114,18 +114,32 @@ Open **http://localhost:3000** (not 127.0.0.1 or localhost:5173 for the OAuth fl
 
 For in-memory UI development use a separate development directory without .env or set DEMO_MODE=true (do not mix live data and demo accounts). `npm run dev` is the Vite hot-reload mode; for live OAuth testing use the canonical port 3000 built server path above, or deliberately change APP_ORIGIN and callbacks to the matching front-end origin.
 
-Once signed in, Settings → Google connections:
+### Task 004A — Authorise a destination without creating a calendar
 
-1. Connect the source Google account with permission to read the fictional shared test calendar.
-2. Connect Busy if you want to test overlap against personal appointments.
-3. Connect the destination Google account. Use Create work calendar to create a dedicated secondary calendar. Reconnecting this destination must use the same Google account.
-4. New sync → choose source → enter your fake name/initials → select master-only or app-created destination → import. New matches import automatically; changes to previously imported assignments require review.
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a dedicated project for the ShiftSync destination. Use a different project from login, source and Busy. Follow the mandatory verification above. The same personal test account can use different clients.
+2. Select the destination project. Under **APIs & Services → Library**, enable **Google Calendar API**.
+3. Open **Google Auth Platform → Branding**. Configure the app name, support email and developer contact. Under **Audience**, choose External for personal testing, keep the app in Testing and add your fictional destination account to Test users.
+4. Under **Data Access → Add or remove scopes**, select only `openid` and `https://www.googleapis.com/auth/calendar.app.created`. This authorises secondary calendar creation and event management on those calendars. Never add full calendar access, calendar-wide event access, email or profile to the destination request.
+5. Under **Clients → Create client**, choose **Web application**. Add the exact authorised redirect URI `http://localhost:3000/auth/destination/callback` for the default local origin. If your origin differs, substitute the exact `APP_ORIGIN` including the port. Keep the client secret outside the repository.
+6. Edit your existing local `.env` in an editor. Set `GOOGLE_DESTINATION_ID` and `GOOGLE_DESTINATION_SECRET` from that client. Set `GOOGLE_DESTINATION_PROJECT_NUMBER` to the independently verified numeric project number. Verify the corresponding project number for every other configured role. Keep `TOKEN_KEY`, the MongoDB settings and existing clients unchanged. Use `DEMO_MODE=false` and `APP_ORIGIN=http://localhost:3000` for this example.
+7. With Docker Desktop running, run the following in the project directory. Resolve configuration errors before starting the server. Restart a running server to reload the environment.
+
+```powershell
+docker compose up -d
+npm.cmd run check:local
+npm.cmd run build
+npm.cmd start
+```
+
+8. Open [ShiftSync](http://localhost:3000), sign in and open **Settings → Google connections → Connect destination account**. Select the intended test account. Decline if you see broader permissions. Declining preserves existing connections and does not prompt again automatically.
+9. After returning to Settings, select **Check destination access**. This refreshes the access token through OAuth without requesting any calendar data. If access expired, reconnect. If the permission set differs, review that project's existing grants before retrying. For temporary failures, retry the check later.
+10. Verify the master calendar and profiles are unchanged. Calendar creation and export are disabled for this milestone, including scheduled exports. Existing queued copies remain pending.
 
 Prove persistence: restart ShiftSync, reload the browser and verify the same Google login restores workspace preferences and profiles. Then stop and start Docker Compose without deleting volumes and verify persistence again.
 
 ## 6. Source immutability acceptance test (before real data)
 
-Create a test source calendar in Google Calendar with fictional assignments, owned by a different test account if possible. Grant the source-connected account reader access. Record original event title, date/time, description, colour and sharing permissions. Create the work destination through ShiftSync, and run a test sync. Check that events appear only in the master calendar/destination and the original source is unchanged.
+Use a fictional shared test calendar with reader access. Record its original event title, date/time, description, colour and sharing permissions. Run a master-only test sync. Check that events appear only in the master calendar and the original source is unchanged.
 
 Modify a fictional source event directly from its owner's Google Calendar UI. Scan now → verify one review item → approve → verify only the copied event changes. Dismiss a change → copy remains unchanged. Cancel a test source event → removal should require approval; confirm no source modifications originate from ShiftSync. Attempt source-as-destination with a test event; application must refuse. Test sign-in with a different eligible tester account, verifying user isolation. All of these live checks must pass before use with actual employer data.
 

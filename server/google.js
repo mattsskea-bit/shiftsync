@@ -144,6 +144,39 @@ export function sealGrant(uid, role, account, refreshToken) {
   const clientId = process.env['GOOGLE_' + role.toUpperCase() + '_ID'];
   return seal({ refresh_token: refreshToken, clientId, account }, uid + ':' + role);
 }
+// Check the saved permission through OAuth only. Never probe a calendar with a write.
+export async function checkDestination(state, uid, origin) {
+  const connection = state.connections.find((c) => c.role === 'destination');
+  if (!connection) return 'reconnect';
+  let client;
+  try {
+    const grant = unseal(connection.secret, uid + ':destination');
+    if (!grant.clientId || !grant.account || !grant.refresh_token) return 'reconnect';
+    client = clientFor(state, 'destination', uid, origin);
+  } catch {
+    return 'reconnect';
+  }
+  let scope;
+  try {
+    const { credentials } = await client.refreshAccessToken();
+    if (!credentials.access_token) return 'reconnect';
+    scope = credentials.scope;
+    if (!scope) {
+      const info = await client.getTokenInfo(credentials.access_token);
+      scope = info.scopes.join(' ');
+    }
+  } catch (err) {
+    return err.response?.data?.error === 'invalid_grant' || err.response?.status === 401
+      ? 'reconnect'
+      : 'unavailable';
+  }
+  try {
+    validateGrant('destination', scope);
+    return 'verified';
+  } catch {
+    return 'permissions';
+  }
+}
 export async function revokeGrant(connection, uid, store) {
   const { role, account, secret } = connection;
   try {
