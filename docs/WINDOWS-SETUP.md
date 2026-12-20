@@ -59,6 +59,8 @@ The checker reports the database connection and which OAuth roles have configura
 
 ## 4. Configure Google Cloud OAuth
 
+**Current release only.** The registration, callbacks and troubleshooting steps below apply to the existing role-specific clients. Keep their projects separate until the [approved single-client architecture](../README.md#approved-google-architecture) is implemented. Do not reuse credentials across roles or environments.
+
 Use [Google Auth Platform](https://console.cloud.google.com/auth/overview). Each configured role requires its own dedicated Google Cloud project and Web application client. Never share projects across roles, other applications or independent ShiftSync installations. [Google revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke) can invalidate the user's grants for all clients in a project.
 
 ### Mandatory operator verification
@@ -76,7 +78,7 @@ For each project:
 
 1. Set up Google Auth Platform Branding, support contact and Audience.
 2. Select External (Testing) for a personal/development Google account. If a Google Workspace organisation owns the calendar and needs to authorize external apps, work with the admin; do not bypass restrictions.
-3. Add yourself and, later, the invited tester's Google account as test users as appropriate to the role. Source and destination accounts can differ. Each account that grants access must be an eligible test user in the corresponding project.
+3. Add yourself and, later, the invited tester's Google account as test users as appropriate to the role. Use the same dedicated test identity for all roles when preparing for migration. Each account that grants access must be an eligible test user in the corresponding project.
 4. Enable Google Calendar API under APIs & Services on the source, busy and destination projects only.
 5. Under Data Access, add only the role-specific scopes below. Google consent may display the human-readable permissions.
 6. In Clients, click Create client → Web application. Set exactly the authorized redirect URI for the role. Since the OAuth code exchange is server-side, client credentials belong only in the server configuration; there is no need to embed credentials in the React app.
@@ -141,7 +143,7 @@ Prove persistence: restart ShiftSync, reload the browser and verify the same Goo
 
 Use a fictional shared test calendar with reader access. Record its original event title, date/time, description, colour and sharing permissions. Run a master-only test sync. Check that events appear only in the master calendar and the original source is unchanged.
 
-Modify a fictional source event directly from its owner's Google Calendar UI. Scan now → verify one review item → approve → verify only the copied event changes. Dismiss a change → copy remains unchanged. Cancel a test source event → removal should require approval; confirm no source modifications originate from ShiftSync. Attempt source-as-destination with a test event; application must refuse. Test sign-in with a different eligible tester account, verifying user isolation. All of these live checks must pass before use with actual employer data.
+Modify a fictional source event directly from its owner's Google Calendar UI. Scan now → verify one review item → approve → verify only the copied event changes. Dismiss a change → copy remains unchanged. Cancel a test source event → removal should require approval; confirm no source modifications originate from ShiftSync. Use mocks only to verify that source-as-destination attempts fail before any Google request. Test sign-in with a different eligible tester account, verifying user isolation. All of these live checks must pass before use with actual employer data.
 
 ## 7. Later: hosted HTTPS staging for iOS
 

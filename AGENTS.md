@@ -5,8 +5,8 @@
 ShiftSync 0.2.0 is a private, local-development MERN application that aggregates matching assignments from multiple Google Calendars into a personal master calendar.
 
 - Never modify, delete, or create anything in a source calendar.
-- Source connections must use read-only Google OAuth permissions only (`calendar.events.readonly` and `calendar.calendarlist.readonly`).
-- Google destination writes are allowed only for explicitly authorised calendars created by ShiftSync.
+- Limit the server-side source reader to calendar discovery and event reads using `calendar.calendarlist.readonly` and `calendar.events.readonly`. Never send source mutations, even in negative tests. Use mocks.
+- Keep destination creation and writes disabled until the [security acceptance gate](docs/SECURITY.md#destination-write-gate) passes. Only the restricted server-side writer may provision one dedicated calendar per workspace and manage ShiftSync copies there.
 - New assignments import automatically. Changes to existing imported assignments require explicit user approval.
 - Never expose credentials, tokens, private calendar data, or sensitive database values in logs, source control, or frontend code.
 - Preserve multi-user data isolation. Workspace identity must come from the authenticated server session, never from a client-supplied workspace ID.
@@ -36,12 +36,18 @@ ShiftSync 0.2.0 is a private, local-development MERN application that aggregates
 - `scripts/` contains safe local setup, environment checks, and opt-in MongoDB integration-test commands.
 - `tests/` contains Node unit/API/configuration tests; `cypress/` contains browser end-to-end coverage.
 - Demo mode is the default when `.env` is absent or `DEMO_MODE` is not `false`; it uses synthetic data and must never call Google, SMTP, push, or MongoDB services.
-- Live mode uses MongoDB, server-side sessions, role-separated Google OAuth clients, encrypted refresh tokens, and an authenticated workspace boundary.
+- Live mode uses MongoDB, server-side sessions, encrypted refresh tokens and an authenticated workspace boundary.
+- Use one dedicated Google Cloud project and one OAuth web client per environment. One signup journey binds one verified Google identity to one workspace. Verify the same Google subject on reconnect and migration. Preserve workspace data and pause mismatches for review.
+- Keep the existing per-role project checks until the [approved migration](docs/SECURITY.md#identity-and-migration) replaces them. Never point legacy clients at a shared project.
+- Resolve canonical calendar IDs server-side. Enforce a tenant-bound destination allowlist and reject source/destination conflicts across all workspaces, including historical roles. Fail closed on ambiguous ownership or identity.
+- Treat provider revocation as removal of the entire consolidated grant. Stop jobs and invalidate stale access on disconnect, revocation or deletion. Report provider failures separately from local erasure. Never delete Google data on account deletion.
+
+The dedicated destination calendar must be owned by the authenticated Google user. ShiftSync must not request calendar-sharing permissions or manage access control lists. Users may independently share their destination calendar through Google without affecting normal ShiftSync functionality. Import event copies without transferring original attendees or sending invitations.
 
 ## Development conventions
 
 - Use Node.js 22.9+ (Node 24 LTS is recommended) and the committed `package-lock.json`; install with `npm ci` or `npm.cmd ci` when PowerShell execution policy blocks `npm.ps1`.
-- Keep source reads and destination writes in separate Google roles and clients. Validate OAuth grants against an exact role scope allowlist.
+- Separate source reads and destination writes behind distinct server APIs. Enforce the [minimum scope allowlist](docs/SECURITY.md#grant-boundaries) for enabled features. Never accept unrestricted calendar writes.
 - Treat all request input as untrusted: validate with the existing Zod schemas, use session-derived identity, and retain CSRF/origin, rate-limit, security-header, and secure-cookie protections.
 - Keep secrets in the local `.env` only. Never commit `.env`, credentials, tokens, private URLs, database passwords, generated logs, or test data containing private calendar information.
 - Do not change the named MongoDB volume or delete database data to make setup pass. Use migrations/backups for future schema changes.

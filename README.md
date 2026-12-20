@@ -22,7 +22,17 @@ Try New sync → enter a profile name and fictional URL → add your identifiers
 - Hourly polling process in live mode; generic email and browser push provider adapters (require configuration and real testing). No webhooks yet. No billing yet.
 - Node tests plus Cypress test specs; Chromium smoke checks conducted during development. See docs/TESTING.md.
 
+## Approved Google architecture
+
+Each environment will use one dedicated Google Cloud project and one OAuth web client. A single signup journey explains the requested access and binds the verified Google account to one workspace. Returning users with valid access go straight to the master calendar. Offer contextual reconnection after declined or expired access without repeatedly prompting.
+
+The source reader discovers accessible calendars and reads selected sources only. Profiles match configured names or initials across shared calendars. New assignments enter the master calendar automatically. Changes and cancellations require approval.
+
+After the [security gate](docs/SECURITY.md#destination-write-gate) passes, a separate restricted writer may copy assignments to one ShiftSync-created secondary calendar owned by that user. Users can share it directly through Google. ShiftSync never manages sharing, copies attendees or sends invitations. Explain that people with access may see exported details.
+
 ## Local live Google integration (experimental)
+
+**Current release.** The instructions below describe the existing role-specific clients. Keep their projects isolated until the [identity-verified migration](docs/SECURITY.md#identity-and-migration) is implemented. Consolidating credentials in the current configuration is unsafe.
 
 Follow [Windows setup and OAuth registration](docs/WINDOWS-SETUP.md). The new setup generator makes an authenticated local Docker database and a private .env. Run, from the extracted project directory:
 
