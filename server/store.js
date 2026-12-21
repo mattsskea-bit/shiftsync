@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { databaseBinding, oauthBinding } from './config.js';
+import { databaseBinding, oauthBinding, calendarRegistryKey } from './config.js';
 import { MongoClient, Timestamp } from 'mongodb';
 export const oauthLifetimeMs = 10 * 60 * 1000;
 export async function connectMongo(uri) {
@@ -16,7 +16,7 @@ export async function connectMongo(uri) {
   }
 }
 const mismatch = () =>
-  Error('Incompatible OAuth database. Use an isolated database until migration is approved.');
+  Error('Incompatible OAuth database. Check the database binding and migration status.');
 async function installation(db, prefix, env, claim) {
   if (prefix && !/^test_[a-z0-9]+_$/.test(prefix)) throw Error('Invalid collection prefix');
   const expected = databaseBinding(env);
@@ -30,7 +30,15 @@ async function installation(db, prefix, env, claim) {
     if (!record && allowMissing) return false;
     if (!record || Object.entries(expected).some(([field, value]) => record[field] !== value))
       throw mismatch();
-    return true;
+    if (record.migration) {
+      if (
+        !binding ||
+        !['enrolling', 'complete'].includes(record.migration.phase) ||
+        record.migration.keyCheck !== calendarRegistryKey('migration:' + record.migration.id, env)
+      )
+        throw mismatch();
+    }
+    return record;
   }
   const bound = await verify(true);
   // Inspect pre-binding workspaces before claiming. Never stamp or convert them.
@@ -102,8 +110,25 @@ export async function createMongoStore(db, prefix = '', env = process.env) {
     states,
     sessions,
     registry,
-    async *scheduledWorkspaces() {
+    // The freeze and the legacy worker admission must contend on the same
+    // installation document. A crash leaves migration blocked, never unlocked.
+    async legacyWork(fn) {
       await verify();
+      const installation = db.collection(prefix + 'oauthInstallation');
+      const admission = { _id: 'oauth', ...databaseBinding(env), migration: { $exists: false } };
+      const acquired = await installation.updateOne(admission, { $inc: { activeLegacyWork: 1 } });
+      if (!acquired.matchedCount) throw mismatch();
+      try {
+        return await fn();
+      } finally {
+        await installation.updateOne(admission, { $inc: { activeLegacyWork: -1 } });
+      }
+    },
+    async enrolling() {
+      return (await verify()).migration?.phase === 'enrolling';
+    },
+    async *scheduledWorkspaces() {
+      if ((await verify()).migration?.phase === 'enrolling') return;
       for await (const row of states.find({ state: { $exists: true }, ...compatible })) {
         await verify();
         yield { _id: row._id, state: trackState(row) };
@@ -120,7 +145,8 @@ export async function createMongoStore(db, prefix = '', env = process.env) {
     },
     async saveOAuth(uid, state, transaction, creating) {
       assertCompatible(state);
-      await verify();
+      const installation = await verify();
+      if (creating && installation.migration?.phase === 'enrolling') throw mismatch();
       const { started, expires } = transaction;
       if (
         !(started instanceof Timestamp) ||
@@ -213,7 +239,12 @@ export async function createMongoStore(db, prefix = '', env = process.env) {
           ...(generation !== undefined ? { sessionGeneration: generation } : {}),
         },
         {
-          $unset: { state: '', sourceRevision: '', sessionGeneration: '' },
+          $unset: {
+            state: '',
+            sourceRevision: '',
+            sessionGeneration: '',
+            quarantinedDestinations: '',
+          },
           $currentDate: { ...cutoff, oauthDeletedAt: true },
         },
       );

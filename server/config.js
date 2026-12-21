@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 export const ROLES = ['login', 'source', 'busy', 'destination'];
 export const unifiedMode = (env = process.env) => env.GOOGLE_OAUTH_MODE === 'unified';
 function validateUnified(env) {
@@ -39,6 +39,11 @@ export function validateProjects(env, requireVerification = false) {
       throw Error('Verify the Google Cloud project number for ' + role + '.');
     projects.add(project);
   }
+}
+export function calendarRegistryKey(calendar, env = process.env) {
+  return createHmac('sha256', Buffer.from(env.TOKEN_KEY, 'base64'))
+    .update('calendar-role:' + calendar.toLowerCase())
+    .digest('hex');
 }
 export function oauthBinding(env = process.env) {
   return unifiedMode(env)

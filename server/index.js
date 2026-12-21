@@ -1,7 +1,7 @@
 import express from 'express';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
-import { randomBytes, createHash, createHmac } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { z } from 'zod';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +17,7 @@ import {
 } from '../shared/engine.js';
 import * as google from './google.js';
 import { capabilities, deliver, validSubscription } from './notifications.js';
-import { validateConfig, loginAllowed, oauthBinding } from './config.js';
+import { validateConfig, loginAllowed, oauthBinding, calendarRegistryKey } from './config.js';
 import { connectMongo, createMongoStore, oauthLifetimeMs } from './store.js';
 const { demo, port, origin, roles } = validateConfig();
 // Task 004A authorises the destination account only. Keep existing exports dormant.
@@ -107,13 +107,15 @@ function requireUser(req, res, next) {
 }
 let lock = Promise.resolve();
 function exclusive(fn) {
-  const run = lock.then(fn);
+  const run = lock.then(() => (store && !unified ? store.legacyWork(fn) : fn()));
   lock = run.catch(() => {});
   return run;
 }
 const mutate = (fn) => async (req, res) =>
   exclusive(async () => {
     if (!demo && !(await getSession(req.sessionKey))) return res.sendStatus(401);
+    if (!demo && (await store.enrolling()))
+      return res.status(409).json({ error: 'Workspace changes are paused for migration.' });
     const state = await requestState(req);
     if (!state) return res.status(404).json({ error: 'Workspace not found' });
     const result = await fn(state, req);
@@ -159,6 +161,7 @@ app.get('/auth/:role', async (req, res) => {
   )
     return res.sendStatus(403);
   if (!roles[role]) return res.redirect('/?auth=not-configured');
+  const enrolling = unified && (await store.enrolling());
   const grantRole = unified ? 'unified' : role;
   const client = google.oauth(grantRole, origin),
     pkce = await client.generateCodeVerifierAsync(),
@@ -167,6 +170,7 @@ app.get('/auth/:role', async (req, res) => {
   req.session.oauth = {
     role: unified ? 'login' : role,
     reconnect: unified && role === 'source',
+    enrolling,
     state,
     nonce,
     verifier: pkce.codeVerifier,
@@ -183,7 +187,7 @@ app.get('/auth/:role', async (req, res) => {
     client.generateAuthUrl({
       access_type: !unified && role === 'login' ? 'online' : 'offline',
       prompt:
-        role === 'login' && !(unified && req.query.consent === 'retry')
+        role === 'login' && !enrolling && !(unified && req.query.consent === 'retry')
           ? 'select_account'
           : hint
             ? 'consent'
@@ -237,6 +241,7 @@ app.get('/auth/:role/callback', async (req, res) => {
         if (!(await getSession(req.sessionKey))) throw Error('Invalid session');
         if (unified) {
           if (
+            (!existing && (o.enrolling || (await store.enrolling()))) ||
             (o.uid &&
               (uid !== o.uid ||
                 !existing ||
@@ -255,6 +260,24 @@ app.get('/auth/:role/callback', async (req, res) => {
             workspace.connections = [
               google.unifiedConnection(uid, sub, tokens.refresh_token, previous),
             ];
+            if (workspace.migrationPending) {
+              if (!o.enrolling || !tokens.refresh_token || previous || !(await store.enrolling()))
+                throw Error('Fresh authorisation required');
+              if (workspace.profiles.length) {
+                const calendars = await google.listCalendars(
+                  google.clientFor(workspace, 'source', uid, origin),
+                );
+                const ids = new Set(calendars.map((c) => c.id));
+                for (const profile of workspace.profiles) {
+                  const role = await registry.findOne({
+                    _id: calendarRegistryKey(profile.sourceId),
+                  });
+                  if (!ids.has(profile.sourceId) || role?.role !== 'source')
+                    throw Error('Source verification failed');
+                }
+              }
+              delete workspace.migrationPending;
+            }
             delete workspace.calendarReauthorisationRequired;
           }
         }
@@ -389,10 +412,6 @@ app.get('/api/calendars', requireUser, async (req, res) => {
   const s = await requestState(req);
   res.json(await google.listCalendars(google.clientFor(s, 'source', req.session.uid, origin)));
 });
-const calendarRegistryKey = (calendar) =>
-  createHmac('sha256', Buffer.from(process.env.TOKEN_KEY || '', 'base64'))
-    .update('calendar-role:' + calendar.toLowerCase())
-    .digest('hex');
 async function registerRole(calendar, role) {
   if (!db) return;
   const key = calendarRegistryKey(calendar);

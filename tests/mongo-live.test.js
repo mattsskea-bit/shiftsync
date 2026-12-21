@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes } from 'node:crypto';
-import { databaseBinding, oauthBinding } from '../server/config.js';
+import { migrate } from '../scripts/migrate-oauth.js';
+import { calendarRegistryKey, databaseBinding, oauthBinding } from '../server/config.js';
 import { checkWorkspaceMode, connectMongo, createMongoStore } from '../server/store.js';
 import { clientFor } from '../server/google.js';
-import { seed, deleteProfile, profileDeletionSummary } from '../shared/engine.js';
+import { empty, seed, deleteProfile, profileDeletionSummary } from '../shared/engine.js';
 const uri = process.env.MONGO_URI;
 const legacy = {
   GOOGLE_LOGIN_ID: '100-login.apps.googleusercontent.com',
@@ -508,7 +509,7 @@ test(
     const { OAuth2Client } = await import('google-auth-library');
 
     const { roleScopes } = await import('../server/google.js');
-    const prefix = 'test_' + randomBytes(8).toString('hex') + '_';
+    let prefix = 'test_' + randomBytes(8).toString('hex') + '_';
     const original = process.env;
     const port = 33117,
       origin = 'http://127.0.0.1:' + port;
@@ -617,7 +618,8 @@ test(
         return { unref() {} };
       });
       try {
-        if (restart === 'interrupted') await import('../server/index.js?interrupted');
+        if (restart === 'migration') await import('../server/index.js?migration');
+        else if (restart === 'interrupted') await import('../server/index.js?interrupted');
         else if (restart) await import('../server/index.js?restart');
         else await import('../server/index.js');
         if (!server.listening) await new Promise((resolve) => server.once('listening', resolve));
@@ -909,6 +911,178 @@ test(
         assert.ok(!(await rows.findOne({ _id: uid })).state);
         cookie = unrelated;
         assert.equal((await request('/api/state')).status, 200);
+      },
+    );
+    await t.test(
+      'offline migration resumes safely, requires verified subjects and preserves isolated workspace data',
+      async () => {
+        await new Promise((resolve) => server.close(resolve));
+        await clearTestCollections(db, prefix);
+        prefix = 'test_' + randomBytes(8).toString('hex') + '_';
+        const sourcePrefix = 'test_' + randomBytes(8).toString('hex') + '_';
+        const isolated = (name) => ({
+          databaseName: name,
+          collection: (key) => db.collection(name + key),
+        });
+        const source = isolated(sourcePrefix),
+          target = isolated(prefix);
+        const oldEnv = {
+          ...legacy,
+          DEMO_MODE: 'false',
+          MONGO_URI: 'mongodb://127.0.0.1/fictional',
+          TOKEN_KEY: randomBytes(32).toString('base64'),
+          GOOGLE_LOGIN_SECRET: 'fictional',
+          GOOGLE_LOGIN_PROJECT_NUMBER: '100',
+          GOOGLE_SOURCE_SECRET: 'fictional',
+          GOOGLE_SOURCE_PROJECT_NUMBER: '101',
+        };
+        const run = (action) => migrate(action, source, target, oldEnv, process.env, ['historic']);
+        try {
+          const oldStore = await createMongoStore(source, '', oldEnv);
+          const first = empty(),
+            second = empty();
+          first.profiles.push({ id: 'job', sourceId: 'lab', destinationId: 'copy', enabled: true });
+          first.events.push({
+            id: 'event',
+            kind: 'imported',
+            notes: 'private note',
+            sourceKey: 'lab|shift',
+            sourceEventId: 'shift',
+            profileId: 'job',
+            destinationEventId: 'export',
+            exportStatus: 'exported',
+          });
+          first.changes.push({ status: 'pending', eventId: 'event' });
+          first.runs.push({ profileId: 'job', added: 1 });
+          first.connections.push({ role: 'source', account: 'wrong', secret: 'old-ciphertext' });
+          first.destinations.push({ id: 'copy', appCreated: true });
+          first.subscription = { endpoint: 'old-subscription' };
+          second.events.push({ id: 'personal', notes: 'other user' });
+          await oldStore.setState(uid, first);
+          await oldStore.setState('google:other', second);
+          for (const [id, role] of [
+            ['lab', 'source'],
+            ['copy', 'destination'],
+            ['historic', 'destination'],
+          ]) {
+            await oldStore.registry.insertOne({ _id: calendarRegistryKey(id, oldEnv), role });
+          }
+          await assert.rejects(run('stage'), /identity/);
+          first.connections[0].account = 'fictional';
+          await oldStore.setState(uid, first);
+          await assert.rejects(migrate('plan', source, source, oldEnv, process.env), /distinct/);
+          await assert.rejects(migrate('stage', source, target, oldEnv, process.env), /historical/);
+          second.destinations.push({ id: 'lab' });
+          await oldStore.setState('google:other', second);
+          await assert.rejects(run('stage'), /Conflicting calendar roles/);
+          second.destinations = [];
+          await oldStore.setState('google:other', second);
+          assert.equal((await run('plan')).workspaces, 2);
+          await oldStore.legacyWork(async () => {
+            await assert.rejects(run('stage'), /Legacy work/);
+          });
+          assert.equal(await target.collection('oauthInstallation').countDocuments(), 0);
+          const interrupted = target.collection('workspaces');
+          const save = interrupted.updateOne.bind(interrupted);
+          let writes = 0;
+          interrupted.updateOne = async (...args) => {
+            if (++writes === 2) throw Error('interrupted');
+            return save(...args);
+          };
+          await assert.rejects(
+            migrate(
+              'stage',
+              source,
+              {
+                ...target,
+                collection: (name) =>
+                  name === 'workspaces' ? interrupted : target.collection(name),
+              },
+              oldEnv,
+              process.env,
+              ['historic'],
+            ),
+            /interrupted/,
+          );
+          assert.equal(await interrupted.countDocuments(), 1);
+          await assert.rejects(oldStore.scheduledWorkspaces().next(), /Incompatible/);
+          await assert.rejects(
+            oldStore.legacyWork(() => assert.fail()),
+            /Incompatible/,
+          );
+          await assert.rejects(createMongoStore(target), /Incompatible/);
+          await assert.rejects(run('activate'));
+          await assert.rejects(
+            migrate('stage', { ...source, databaseName: 'another' }, target, oldEnv, process.env, [
+              'historic',
+            ]),
+            /reserved|pair/,
+          );
+          await run('stage');
+          await run('stage');
+          const copied = await interrupted.findOne({ _id: uid });
+          assert.equal(await interrupted.countDocuments(), 2);
+          assert.deepEqual(copied.state.connections, []);
+          assert.deepEqual(copied.state.destinations, []);
+          assert.equal(copied.state.profiles[0].destinationId, '');
+          assert.equal(copied.quarantinedDestinations.events[0].destinationEventId, 'export');
+          assert.doesNotMatch(JSON.stringify(copied), /old-ciphertext|old-subscription|other user/);
+          assert.equal(
+            (
+              await target
+                .collection('calendarRoles')
+                .findOne({ _id: calendarRegistryKey('historic') })
+            ).role,
+            'destination',
+          );
+          assert.deepEqual((await oldStore.states.findOne({ _id: uid })).state, first);
+          await interrupted.updateOne(
+            { _id: uid },
+            { $set: { 'state.profiles.0.sourceId': 'copy' } },
+          );
+          await assert.rejects(run('activate'), /differs/);
+          await interrupted.updateOne(
+            { _id: uid },
+            { $set: { 'state.profiles.0.sourceId': 'lab' } },
+          );
+          await run('activate');
+          await assert.rejects(run('stage'), /activated/);
+          await assert.rejects(createMongoStore(source, '', oldEnv), /Incompatible/);
+          await mongo.close();
+          await launch('migration');
+          await scheduler();
+          const migrated = target.collection('workspaces');
+          assert.deepEqual(await migrated.findOne({ _id: uid }), copied);
+          assert.equal(
+            (await finish(await begin(), 'unknown')).headers.get('location'),
+            '/?auth=connection-failed',
+          );
+          refreshToken = undefined;
+          assert.equal(
+            (await finish(await begin())).headers.get('location'),
+            '/?auth=connection-failed',
+          );
+          assert.deepEqual(await migrated.findOne({ _id: uid }), copied);
+          refreshToken = 'fresh-unified';
+          cookie = await signIn(await begin());
+          const view = await (await request('/api/state')).json();
+          assert.equal(view.events[0].sourceKey, 'lab|shift');
+          assert.equal(view.events[0].notes, 'private note');
+          assert.deepEqual(view.changes, first.changes);
+          assert.deepEqual(view.runs, first.runs);
+          assert.equal(view.profiles[0].id, 'job');
+          assert.equal(view.events.length, 1);
+          assert.equal((await request('/api/profiles/job/sync', 'POST')).status, 409);
+          await assert.rejects(run('finish'), /Outstanding/);
+          cookie = await signIn(await begin(), 'other');
+          assert.deepEqual((await (await request('/api/state')).json()).events, second.events);
+          await run('finish');
+          await run('finish');
+          assert.equal(await migrated.countDocuments(), 2);
+          await assert.rejects(run('stage'), /activated/);
+        } finally {
+          await clearTestCollections(db, sourcePrefix);
+        }
       },
     );
   },

@@ -37,6 +37,10 @@ Startup rejects incompatible active workspaces before claiming an unbound databa
 3. Preserve workspace and assignment IDs, profiles, source mappings, deduplication keys, history, pending approvals, notes, manual events, Busy blocks and preferences. Revalidate source access. Quarantine legacy destinations until creation provenance and ownership can be established.
 4. Compare counts and read-only results before enabling one worker path. Make migration repeatable. Retire legacy grants only after checking shared use and isolation. Rollback must never restore revoked access.
 
+The [offline migration](WINDOWS-SETUP.md#legacy-to-unified-migration) uses paired installation records. Legacy operations and the freeze contend on the same record. A frozen source stays blocked. Staging permits no application access. Enrolment requires matching subjects, fresh grants and verified source calendar access before synchronisation is released by the operator. Historical role hashes must be reconstructed under the target key. Unknown roles block staging.
+
+Workspace data is copied by allowlist. OAuth grants, session generations, cookies, browser subscriptions and pending authorisations are excluded. Existing notifications are marked processed to prevent redelivery. Destination identifiers and export mappings remain in a server-only quarantine, outside active routing, and are erased on account deletion. Treat both installations and backups as personal data. Apply erasure and retention requirements to frozen copies too.
+
 ## Revocation and deletion
 
 Sign-out invalidates the session. Local disconnection stops jobs and removes this workspace's stored grant while retaining profiles and assignments. Google permissions remain until revoked.

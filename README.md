@@ -32,7 +32,7 @@ After the [security gate](docs/SECURITY.md#destination-write-gate) passes, a sep
 
 ## Local live Google integration (experimental)
 
-**Default legacy mode.** The instructions below describe the existing role-specific clients. An [opt-in unified server mode](docs/WINDOWS-SETUP.md#opt-in-unified-server-testing-task-004a4) supports identity and read-only sources in a fresh isolated database. Frontend onboarding and migration are pending. Keep their projects isolated until the [identity-verified migration](docs/SECURITY.md#identity-and-migration) is implemented. Consolidating credentials in the current configuration is unsafe.
+**Default legacy mode.** The instructions below describe the existing role-specific clients. An [opt-in unified server mode](docs/WINDOWS-SETUP.md#opt-in-unified-server-testing-task-004a4) supports identity and read-only sources in a fresh isolated database. Frontend onboarding is pending. Use the [operator migration procedure](docs/WINDOWS-SETUP.md#legacy-to-unified-migration) for an existing installation. Keep legacy projects isolated throughout.
 
 Follow [Windows setup and OAuth registration](docs/WINDOWS-SETUP.md). The new setup generator makes an authenticated local Docker database and a private .env. Run, from the extracted project directory:
 

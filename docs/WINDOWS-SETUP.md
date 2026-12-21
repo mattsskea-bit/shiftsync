@@ -67,17 +67,46 @@ Use [Google Auth Platform](https://console.cloud.google.com/auth/overview). Each
 
 Stop older server versions first. For an existing legacy installation, verify the original login and role client IDs, origin and environment before starting. Historical legacy workspaces cannot prove the original login client ID. Legacy mode uses `GOOGLE_OAUTH_ENVIRONMENT` when set, then `NODE_ENV`, defaulting to `development`. Unified mode requires an explicit environment.
 
-Run `npm.cmd run check:local` to check compatibility without claiming a database. The first compatible live server startup registers a permanent [database binding](SECURITY.md#database-isolation) without rewriting workspaces. Configure all intended clients before starting. Changing client secrets alone preserves the binding. Changing mode, environment, origin or the configured client IDs (including adding or removing a role) requires a separate database until migration is approved. On mismatch, stop and verify the configuration and database selection. Never remove the binding to bypass the check.
+Run `npm.cmd run check:local` to check compatibility without claiming a database. The first compatible live server startup registers a permanent [database binding](SECURITY.md#database-isolation) without rewriting workspaces. Configure all intended clients before starting. Changing client secrets alone preserves the binding. Changing mode, environment, origin or the configured client IDs (including adding or removing a role) requires a separate database. On mismatch, stop and verify the configuration and database selection. Never remove the binding to bypass the check.
 
 ### Opt-in unified server testing (Task 004A.4)
 
-The default `GOOGLE_OAUTH_MODE=legacy` keeps the existing workflow. The following alternative is for a **fresh isolated installation** only. Never change an existing workspace's credentials, copy refresh tokens or run both modes against one database. Migration and frontend onboarding are pending.
+The default `GOOGLE_OAUTH_MODE=legacy` keeps the existing workflow. The following alternative is for a **fresh isolated installation** only. Never change an existing workspace's credentials, copy refresh tokens or run both modes against one database. Existing installations must follow the migration procedure below. Frontend onboarding is pending.
 
 1. Use a separate local working directory, new application database and fresh `TOKEN_KEY`. Keep the existing installation and its secrets untouched. Use an isolated test account and fictional calendars only.
 2. In that installation's private environment, set `DEMO_MODE=false`, `GOOGLE_OAUTH_MODE=unified` and `GOOGLE_OAUTH_ENVIRONMENT=development`. Set the exact `APP_ORIGIN` and leave every legacy role ID, secret and project number blank.
 3. Independently verify one dedicated project and one web client for that environment. Confirm ownership, project history, exact redirect URI and absence of unrelated clients. Set `GOOGLE_UNIFIED_ID`, `GOOGLE_UNIFIED_SECRET` and `GOOGLE_UNIFIED_PROJECT_NUMBER` using the verified numeric project number. Never infer ownership from a client prefix. Staging and production require distinct projects, HTTPS and an explicit tester allowlist.
 4. The only callback is `http://localhost:3000/auth/login/callback` for the default origin. Both login and authenticated source reconnect use it. Request only `openid`, `email`, `calendar.calendarlist.readonly` and `calendar.events.readonly` (Calendar scopes use the Google API prefix). Busy and destination access are unavailable in this mode.
 5. Run `npm.cmd run check:local` before starting. Stop on any mismatch. The check cannot verify Cloud ownership. Do not start a live consent flow without approval. Use the same verified account on reconnect. If Google omits a refresh token and no valid saved grant exists, explicitly retry from `/auth/login?consent=retry` on your local origin. Provider revocation affects the whole unified grant and invalidates sessions. Local disconnection removes saved access only.
+
+### Legacy to unified migration
+
+This offline operation covers the entire installation. Use one operator and one command at a time. Never start an old binary against either database. The tool holds a sanitised snapshot in memory. Confirm enough memory for the local dataset before proceeding.
+
+1. Stop all legacy and target processes, including workers. Verify the source database, original client identities, dedicated projects and project numbers. Confirm each role account matches its original login subject. Resolve mismatches with the user before staging. Never merge by email.
+2. Take an encrypted, access-controlled backup of the stopped legacy database including its role registry and installation record. Store keys separately. Verify a restore offline with network access blocked. Record aggregate counts, outstanding deletions and revocations separately. Never start an application from this backup.
+3. Prepare the separate unified installation above with a different empty database, distinct name, restricted database user, independent Google project, fresh encryption key and matching environment. Keep the target environment file outside the repository. Set `$targetFile` to its absolute path. Run the operator commands from the source installation with its unchanged private environment. Do not mix the two configurations.
+4. Run the read-only plan. For historical roles missing from current profiles and destinations, append the path of a private JSON array of canonical calendar IDs to plan, stage and activate. Protect it like the backup. Never discard unknown registry entries. Compare counts against the backup.
+
+```powershell
+node --env-file=.env scripts/migrate-oauth.js plan $targetFile
+```
+
+5. Run stage only after backup verification. It reserves the target, permanently freezes the source installation and copies credential-free workspace records. Neither worker can run. Check the returned counts, verify the staged database against the backup and save an encrypted copy of the staged target. Activate only after review. Activation compares every staged workspace and role again.
+
+```powershell
+node --env-file=.env scripts/migrate-oauth.js stage $targetFile
+node --env-file=.env scripts/migrate-oauth.js activate $targetFile
+```
+
+6. Start only the unified server in its own clean environment. Each existing user must explicitly sign in with the original Google account and grant fresh read-only consent. The server verifies each profile against the accessible calendar list and role registry. A mismatch or inaccessible calendar blocks that enrolment. Unknown signups, profile edits and synchronisation stay paused. Compare profiles, assignments, notes, history and pending approvals with the staged snapshot. Check read-only source access. Existing external copies stay in Google. Re-register browser notifications separately.
+7. Stop the target server. Once all remaining users have enrolled and checks pass, run finish from the operator environment. Start only the target installation. Check the first read-only sync for duplicates. Verify legacy project isolation and shared use before retiring legacy grants separately. Remove old backups and private inventory according to the retention policy.
+
+```powershell
+node --env-file=.env scripts/migrate-oauth.js finish $targetFile
+```
+
+**Failure and rollback.** Before staging, cancel without changing either installation. If stage is interrupted, keep both stopped and repeat stage against the same pair. It inserts only missing records and rejects differences. An outstanding legacy worker counter after a crash requires operator investigation. Never clear a lock to force progress. After activation the target is authoritative and recopying is prohibited. Roll back application code only to a compatible version that enforces the same freezes, session generations and revocation rules. Keep the current database. For data recovery, stay offline, restore only credential-free records in a fresh isolated database and reconcile all subsequent changes, role restrictions, deletions and disabled grants against the authoritative records. Exclude all grants, sessions, pending OAuth transactions and subscriptions. Require fresh verified consent again. If reconciliation or a compatible build is unavailable, remain offline. Never unfreeze the source, restore old authorisations or replay an earlier snapshot over the active target.
 
 ### Mandatory operator verification
 
