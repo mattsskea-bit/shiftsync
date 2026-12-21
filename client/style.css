@@ -1353,8 +1353,10 @@ textarea {
 .loading,
 .login {
   height: 100vh;
+  overflow: auto;
+  align-content: safe center;
   display: grid;
-  place-content: center;
+  justify-content: center;
   text-align: center;
   gap: 15px;
 }

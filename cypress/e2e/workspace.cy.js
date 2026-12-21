@@ -1,10 +1,12 @@
 describe('Source onboarding with synthetic workspace data', () => {
-  function open(auth, connected = false, destination = false) {
+  function open(auth, connected = false, destination = false, unified = false) {
     cy.request('/api/me').its('body.demo').should('equal', true);
     cy.request('/api/state').then(({ body }) => {
       cy.intercept('GET', '/api/me', {
         body: {
           authenticated: true,
+          unified,
+          googleConfigured: true,
           demo: false,
           connectionsConfigured: { source: true, destination: true },
           notifications: {},
@@ -14,6 +16,7 @@ describe('Source onboarding with synthetic workspace data', () => {
         body: {
           ...body,
           profiles: [],
+          revocationPending: auth === 'reauthorisation-required',
           events: [],
           connections: [
             ...(connected ? [{ role: 'source' }] : []),
@@ -24,6 +27,71 @@ describe('Source onboarding with synthetic workspace data', () => {
       cy.visit('/?auth=' + auth);
     });
   }
+  it('explains unified signup and leaves declined consent under user control', () => {
+    cy.viewport(320, 480);
+    cy.intercept('GET', '/api/me', {
+      body: { authenticated: false, unified: true, googleConfigured: true },
+    });
+    cy.visit('/');
+    cy.contains('Use one Google account').should('be.visible');
+    cy.contains('a', 'Continue with Google').should('have.attr', 'href', '/auth/login');
+    cy.visit('/?auth=denied');
+    cy.contains('[role=alert]', 'not granted');
+    cy.contains('a', 'Continue with Google')
+      .focus()
+      .should('have.attr', 'href', '/auth/login?consent=retry');
+  });
+  for (const auth of ['signup-connected', 'login-connected'])
+    it('opens the unified calendar directly after ' + auth, () => {
+      open(auth, true, false, true);
+      cy.contains('Create your first sync profile').should('be.visible');
+      cy.get('dialog').should('not.exist');
+      cy.contains('button', 'Settings').click();
+      cy.contains('Google connections').should('not.exist');
+      cy.contains('Disconnect from this workspace').should('not.exist');
+      cy.contains('button', 'Revoke all ShiftSync access').click();
+      cy.contains('dialog', 'signed out on all devices');
+      const failed = auth === 'login-connected';
+      cy.intercept('DELETE', '/api/connections/source', {
+        statusCode: failed ? 502 : 200,
+        body: {
+          ok: !failed,
+          signedOut: true,
+          revocationConfirmed: !failed,
+          code: failed ? 'revocation_incomplete' : undefined,
+        },
+      });
+      cy.intercept('GET', '/api/state', { statusCode: 401 }).as('after');
+      cy.contains('dialog button', 'Revoke access').click();
+      cy.contains(
+        failed ? '[role=alert]' : '[role=status]',
+        failed ? 'could not be confirmed' : 'Google confirmed removal',
+      );
+      cy.get('header').should('not.exist');
+      cy.get('@after.all').should('have.length', 0);
+    });
+  it('offers same-account recovery for expired unified access', () => {
+    cy.intercept('GET', '/api/calendars', {
+      statusCode: 400,
+      body: { error: 'Calendar access expired. Reconnect to continue.' },
+    });
+    open('login-connected', true, false, true);
+    cy.contains('Create your first sync profile').click();
+    cy.contains('dialog [role=alert]', 'Calendar access expired');
+    cy.contains('dialog a', 'Reconnect Google Calendar').should(
+      'have.attr',
+      'href',
+      '/auth/source?account=current',
+    );
+  });
+  it('keeps recovery explicit after failed revocation', () => {
+    open('reauthorisation-required', false, false, true);
+    cy.contains('a', 'Reconnect Google Calendar')
+      .focus()
+      .should('have.attr', 'href', '/auth/source?account=current');
+    cy.contains('button', 'Settings').click();
+    cy.contains('Retry removing Google access').should('be.visible');
+  });
   it('explains destination access on mobile and permits retry after declined consent', () => {
     cy.viewport(320, 740);
     open('destination-denied', true);

@@ -21,7 +21,12 @@ export async function api(url, method = 'GET', body) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const data = await r.json();
-    if (!r.ok) throw Error(data.error || 'Request failed');
+    if (!r.ok) {
+      const error = Error(data.error || 'Request failed');
+      if (data.signedOut && data.code === 'revocation_incomplete')
+        error.revocationIncomplete = true;
+      throw error;
+    }
     return data;
   }
   if (url === '/me') return { demo: true, authenticated: true };

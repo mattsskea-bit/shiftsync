@@ -181,6 +181,8 @@ function App() {
   const [data, setData] = useState(null),
     [me, setMe] = useState(null),
     [error, setError] = useState(''),
+    [outcome, setOutcome] = useState(''),
+    [retryConsent, setRetryConsent] = useState(false),
     [toast, setToast] = useState(''),
     [page, setPage] = useState('calendar'),
     [active, setActive] = useState('all'),
@@ -206,9 +208,10 @@ function App() {
     const m = await api('/me');
     setMe(m);
     if (m.authenticated) setData(await api('/state'));
+    return m;
   };
   useEffect(() => {
-    load().catch((e) => setError(e.message));
+    const loading = load().catch((e) => setError(e.message));
     const result = new URLSearchParams(location.search).get('auth');
     if (result) {
       const errors = {
@@ -228,9 +231,13 @@ function App() {
         'not-invited': 'This Google account is not permitted to use this workspace.',
         'connection-failed': 'Google could not confirm access. Please try again.',
       };
+      setRetryConsent(['denied', 'connection-failed', 'invalid-state'].includes(result));
       if (result.startsWith('destination-')) setPage('settings');
       if (Object.hasOwn(errors, result)) setError(errors[result]);
-      else if (result === 'signup-connected') setModal({ type: 'sync' });
+      else if (result === 'signup-connected')
+        loading.then((m) => {
+          if (m?.authenticated && !m.unified) setModal({ type: 'sync' });
+        });
       else if (result === 'source-connected') setToast('Read-only calendar access connected');
       else if (['busy-connected', 'destination-connected'].includes(result)) {
         setToast(
@@ -244,6 +251,9 @@ function App() {
       u.searchParams.delete('auth');
       history.replaceState(null, '', u.pathname + u.search + u.hash);
     }
+  }, []);
+  useEffect(() => {
+    if (!me?.authenticated) return;
     const t = setInterval(() => {
       const revision = workspaceRevision.current;
       api('/state')
@@ -253,7 +263,7 @@ function App() {
         .catch(() => {});
     }, 60000);
     return () => clearInterval(t);
-  }, []);
+  }, [me?.authenticated]);
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(''), 3500);
@@ -283,6 +293,41 @@ function App() {
       setBusy(false);
     }
   };
+  async function removeAccess(local = false) {
+    setBusy(true);
+    setError('');
+    let message;
+    try {
+      const result = await api(
+        local ? '/connections/source/local' : '/connections/source',
+        'DELETE',
+      );
+      if (local && result.disconnected)
+        message = 'Workspace disconnected. Google access unchanged. You are signed out.';
+      else if (result.ok && (!me.unified || result.revocationConfirmed))
+        message = me.unified
+          ? 'Google confirmed removal of all ShiftSync access. You are signed out. Signing in again requests new access.'
+          : 'Calendar access revoked. You are signed out.';
+      else throw Error('Access removal could not be confirmed.');
+    } catch (e) {
+      if (!e.revocationIncomplete) {
+        setError(e.message);
+        return;
+      }
+      setError(
+        'Sync is off and you are signed out. Google access removal could not be confirmed. Sign in to retry removal or delete your data in Settings. Sync stays off until you reconnect.',
+      );
+    } finally {
+      setBusy(false);
+    }
+    workspaceRevision.current++;
+    setData(null);
+    setModal(null);
+    setToast('');
+    setOutcome(message || '');
+    setRetryConsent(false);
+    setMe({ ...me, authenticated: false });
+  }
   async function signOut() {
     try {
       await api('/logout', 'POST');
@@ -305,15 +350,34 @@ function App() {
         <div className="login-card">
           <Logo />
           <h1>Your schedule, together.</h1>
-          <p>Bring your assignments into one protected workspace.</p>
+          <p>
+            {me.unified
+              ? 'Use one Google account to sign in and allow ShiftSync to list your calendars and read events. Choose calendars and matching names or initials after sign-in.'
+              : 'Bring your assignments into one protected workspace.'}
+          </p>
+          {outcome && (
+            <p role="status" tabIndex={-1} ref={(node) => node?.focus()}>
+              {outcome}
+            </p>
+          )}
+          {me.unified && error && (
+            <p>
+              <a href="https://myaccount.google.com/permissions" referrerPolicy="no-referrer">
+                Review Google Account permissions
+              </a>
+            </p>
+          )}
           <>
             {error && (
-              <p role="alert" className="error">
+              <p role="alert" className="error" tabIndex={-1} ref={(node) => node?.focus()}>
                 {error}
               </p>
             )}
             {me.googleConfigured ? (
-              <a className="button primary" href="/auth/login">
+              <a
+                className="button primary"
+                href={me.unified && retryConsent ? '/auth/login?consent=retry' : '/auth/login'}
+              >
                 Continue with Google <ArrowRight size={17} />
               </a>
             ) : (
@@ -619,10 +683,23 @@ function App() {
                   </>
                 ) : (
                   <>
-                    <p>Connect a calendar to import matching assignments.</p>
-                    <button className="button secondary" onClick={() => setModal({ type: 'sync' })}>
-                      Reconnect Google Calendar
-                    </button>
+                    <p>
+                      {me.unified
+                        ? 'Imports are off. Reconnect with the same Google account to resume. Your saved assignments are unchanged.'
+                        : 'Connect a calendar to import matching assignments.'}
+                    </p>
+                    {me.unified ? (
+                      <a className="button secondary" href="/auth/source?account=current">
+                        Reconnect Google Calendar
+                      </a>
+                    ) : (
+                      <button
+                        className="button secondary"
+                        onClick={() => setModal({ type: 'sync' })}
+                      >
+                        Reconnect Google Calendar
+                      </button>
+                    )}
                   </>
                 )}
               </section>
@@ -630,10 +707,14 @@ function App() {
           {error && (
             <div className="error" role="alert">
               {error}
-              {/^(Calendar access expired|Calendar unavailable|Reconnect Google Calendar)/.test(
-                error,
-              ) && (
-                <a className="button secondary" href="/auth/source">
+              {((me.unified && retryConsent && data.connections.some((c) => c.role === 'source')) ||
+                /^(Calendar access expired|Calendar unavailable|Reconnect Google Calendar)/.test(
+                  error,
+                )) && (
+                <a
+                  className="button secondary"
+                  href={me.unified ? '/auth/source?account=current' : '/auth/source'}
+                >
                   Reconnect Google Calendar
                 </a>
               )}
@@ -1071,42 +1152,46 @@ function App() {
                 </div>
               </div>
               <div className="settings-grid">
-                <section className="panel">
-                  <h2>
-                    <Link2 size={19} /> Google connections
-                  </h2>
-                  <DestinationConnection
-                    configured={!me.demo && me.connectionsConfigured?.destination}
-                    connected={data.connections.some((c) => c.role === 'destination')}
-                  />
-                  <div className="setting">
-                    <div>
-                      <strong>Private appointments · Busy only</strong>
-                      <small>
-                        {data.connections.some((c) => c.role === 'busy')
-                          ? 'Connected'
-                          : me.demo
-                            ? 'Not connected in demo'
-                            : !me.connectionsConfigured?.busy
-                              ? 'Not configured'
-                              : 'Not connected'}
-                      </small>
+                {!me.unified && (
+                  <section className="panel">
+                    <h2>
+                      <Link2 size={19} /> Google connections
+                    </h2>
+                    <DestinationConnection
+                      configured={!me.demo && me.connectionsConfigured?.destination}
+                      connected={data.connections.some((c) => c.role === 'destination')}
+                    />
+                    <div className="setting">
+                      <div>
+                        <strong>Private appointments · Busy only</strong>
+                        <small>
+                          {data.connections.some((c) => c.role === 'busy')
+                            ? 'Connected'
+                            : me.demo
+                              ? 'Not connected in demo'
+                              : !me.connectionsConfigured?.busy
+                                ? 'Not configured'
+                                : 'Not connected'}
+                        </small>
+                      </div>
+                      {me.demo ? (
+                        <button className="button secondary" disabled>
+                          Demo only
+                        </button>
+                      ) : !me.connectionsConfigured?.busy ? (
+                        <button className="button secondary" disabled>
+                          Unavailable
+                        </button>
+                      ) : (
+                        <a className="button secondary" href="/auth/busy">
+                          {data.connections.some((c) => c.role === 'busy')
+                            ? 'Reconnect'
+                            : 'Connect'}
+                        </a>
+                      )}
                     </div>
-                    {me.demo ? (
-                      <button className="button secondary" disabled>
-                        Demo only
-                      </button>
-                    ) : !me.connectionsConfigured?.busy ? (
-                      <button className="button secondary" disabled>
-                        Unavailable
-                      </button>
-                    ) : (
-                      <a className="button secondary" href="/auth/busy">
-                        {data.connections.some((c) => c.role === 'busy') ? 'Reconnect' : 'Connect'}
-                      </a>
-                    )}
-                  </div>
-                </section>
+                  </section>
+                )}
                 <section className="panel">
                   <h2>
                     <Accessibility size={19} /> Accessibility
@@ -1236,28 +1321,36 @@ function App() {
                   <p className="muted">
                     Your exported data excludes sign-in details and access tokens.
                   </p>
-                  {!me.demo && data.connections.some((c) => c.role === 'source') && (
-                    <>
-                      <button
-                        className="button secondary"
-                        onClick={() => {
-                          setError('');
-                          setModal({ type: 'disconnect-source' });
-                        }}
-                      >
-                        Disconnect from this workspace
-                      </button>
-                      <button
-                        className="button secondary"
-                        onClick={() => {
-                          setError('');
-                          setModal({ type: 'revoke-source' });
-                        }}
-                      >
-                        Revoke Google Calendar access
-                      </button>
-                    </>
-                  )}
+                  {!me.demo &&
+                    (data.connections.some((c) => c.role === 'source') ||
+                      data.revocationPending) && (
+                      <>
+                        {!me.unified && (
+                          <button
+                            className="button secondary"
+                            onClick={() => {
+                              setError('');
+                              setModal({ type: 'disconnect-source' });
+                            }}
+                          >
+                            Disconnect from this workspace
+                          </button>
+                        )}
+                        <button
+                          className="button secondary"
+                          onClick={() => {
+                            setError('');
+                            setModal({ type: 'revoke-source' });
+                          }}
+                        >
+                          {me.unified
+                            ? data.revocationPending
+                              ? 'Retry removing Google access'
+                              : 'Revoke all ShiftSync access'
+                            : 'Revoke Google Calendar access'}
+                        </button>
+                      </>
+                    )}
                   <button
                     className="button secondary"
                     onClick={async () => {
@@ -1299,8 +1392,12 @@ function App() {
       )}
       {modal?.type === 'sync' && !me.demo && !data.connections.some((c) => c.role === 'source') && (
         <Dialog
-          title="Connect your Google Calendar"
-          subtitle="Calendar access is optional and separate from sign-in."
+          title={me.unified ? 'Reconnect Google Calendar' : 'Connect your Google Calendar'}
+          subtitle={
+            me.unified
+              ? 'Use the same Google account you used to sign in.'
+              : 'Calendar access is optional and separate from sign-in.'
+          }
           onClose={() => setModal(null)}
         >
           <p>
@@ -1314,9 +1411,11 @@ function App() {
                 <a className="button primary" href="/auth/source?account=current">
                   Continue with your signed-in account
                 </a>
-                <a className="button secondary" href="/auth/source">
-                  Choose another Google account
-                </a>
+                {!me.unified && (
+                  <a className="button secondary" href="/auth/source">
+                    Choose another Google account
+                  </a>
+                )}
               </>
             ) : (
               <p role="status">
@@ -1334,6 +1433,7 @@ function App() {
           onClose={() => setModal(null)}
           data={data}
           demo={me.demo}
+          unified={me.unified}
           action={action}
           onCreated={(id) => {
             setModal(null);
@@ -1503,20 +1603,7 @@ function App() {
             <button className="button secondary" disabled={busy} onClick={() => setModal(null)}>
               Cancel
             </button>
-            <button
-              className="button primary"
-              disabled={busy}
-              onClick={() =>
-                action(
-                  '/connections/source/local',
-                  'DELETE',
-                  undefined,
-                  'Workspace disconnected. Google access unchanged.',
-                )
-                  .then(() => setModal(null))
-                  .catch(() => {})
-              }
-            >
+            <button className="button primary" disabled={busy} onClick={() => removeAccess(true)}>
               Disconnect
             </button>
           </div>
@@ -1524,8 +1611,12 @@ function App() {
       )}
       {modal?.type === 'revoke-source' && (
         <Dialog
-          title="Revoke Google Calendar access?"
-          subtitle="This asks Google to withdraw read access. To stop imports here without changing Google permissions, cancel and choose Disconnect from this workspace."
+          title={me.unified ? 'Revoke all ShiftSync access?' : 'Revoke Google Calendar access?'}
+          subtitle={
+            me.unified
+              ? 'This asks Google to remove all ShiftSync permissions for sign-in and calendar reading. You will be signed out on all devices and imports will stop. Your profiles, assignments and Google calendars stay unchanged.'
+              : 'This asks Google to withdraw read access. To stop imports here without changing Google permissions, cancel and choose Disconnect from this workspace.'
+          }
           onClose={() => {
             if (!busy) setModal(null);
           }}
@@ -1544,15 +1635,7 @@ function App() {
             <button className="button secondary" disabled={busy} onClick={() => setModal(null)}>
               Cancel
             </button>
-            <button
-              className="button danger"
-              disabled={busy}
-              onClick={() =>
-                action('/connections/source', 'DELETE', undefined, 'Calendar access revoked')
-                  .then(() => setModal(null))
-                  .catch(() => {})
-              }
-            >
+            <button className="button danger" disabled={busy} onClick={() => removeAccess()}>
               Revoke access
             </button>
           </div>
@@ -1756,7 +1839,7 @@ function EventRow({ e, color, conflict, onClick }) {
     </button>
   );
 }
-function SyncModal({ onClose, data, demo, action, onCreated }) {
+function SyncModal({ onClose, data, demo, unified, action, onCreated }) {
   const [step, setStep] = useState(1),
     [name, setName] = useState(''),
     [source, setSource] = useState(''),
@@ -1774,7 +1857,13 @@ function SyncModal({ onClose, data, demo, action, onCreated }) {
     if (!demo && data.connections.some((c) => c.role === 'source'))
       api('/calendars')
         .then(setAvailable)
-        .catch(() => setErr('We couldn’t load your calendars. Check your access and try again.'));
+        .catch((e) =>
+          setErr(
+            e.message.startsWith('Calendar access expired')
+              ? 'Calendar access expired. Reconnect to load your calendars.'
+              : 'We couldn’t load your calendars. Check your access and try again.',
+          ),
+        );
   }, []);
   const add = (n) => {
     const v = n.trim();
@@ -1804,7 +1893,10 @@ function SyncModal({ onClose, data, demo, action, onCreated }) {
               /^(Calendar access expired|Calendar unavailable|Reconnect Google Calendar)/.test(
                 err,
               )) && (
-              <a className="button secondary" href="/auth/source">
+              <a
+                className="button secondary"
+                href={unified ? '/auth/source?account=current' : '/auth/source'}
+              >
                 Reconnect Google Calendar
               </a>
             )}

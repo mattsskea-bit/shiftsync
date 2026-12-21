@@ -127,6 +127,9 @@ const safe = (s) => {
   delete rest.oauthBinding;
   return {
     ...rest,
+    ...(unified && s.connections.some((c) => c.role === 'source' && c.disabled)
+      ? { revocationPending: true }
+      : {}),
     connections: s.connections
       .filter((c) => !c.disabled)
       .map(({ role, connectedAt }) => ({ role, connectedAt })),
@@ -136,6 +139,7 @@ app.get('/api/me', (req, res) =>
   res.json({
     demo,
     authenticated: !!req.session.uid,
+    unified: !demo && unified,
     googleConfigured: roles.login,
     connectionsConfigured: roles,
     notifications: demo ? { email: false, push: false } : capabilities,
